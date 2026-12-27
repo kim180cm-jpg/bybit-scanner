@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.24.27",
+  "version": "2026.12.24.28",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/scanner.py",
-  "sha256": "dff495ebbad20aef7c147b02740d462b71386d15fdd0a046da4df3512631e040",
-  "notes": "GitHub 업데이트 주소 연결"
+  "sha256": "7f9fd4cb887fa8a2cf506c8f50ddcfe021a99ea7a063a96556d828731db07ce2",
+  "notes": "마감봉 기준 고정 - 같은 구간 1등 안 바뀜"
 }
