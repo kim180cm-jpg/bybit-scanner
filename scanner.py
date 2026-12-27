@@ -38,8 +38,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #  4) 레버리지 선택(3·5·7·10·20배)과 손절·익절·증거금 원화 금액
 #  5) 가상 기록/성적표 (paper_trades.json 보존, 내보내기/가져오기)
 #  6) 백테스트 결과 글자 복사
+#  7) 캔들 패턴 배지: 추세·눌림·돌파 카드 + 오늘의 1등 (아이콘+이름,
+#     반대 패턴 참고 경고, 1등 동률 시 패턴 겹침 우선, 점수 무변경)
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.30"
+SCANNER_VERSION = "2026.12.24.31"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -736,6 +738,120 @@ def top_pick_checks(direction, score, trigger_kind, alignment, daily,
     ]
     return {"gold": gold, "checks": checks, "pass": all(checks)}
 
+
+
+# ---------- 캔들 패턴 배지 (365일 검증 통과, 점수 무변경) ----------
+# 검증: 금색 추세 후보 기준 365일 백테스트에서 카드 방향과 같은 방향
+# 패턴이 겹친 거래 564건 기대값 +0.134R, 패턴 없는 거래 866건 +0.079R,
+# 전반·후반·비용 2배 모두 플러스로 판정 기준 통과. 그래서 배지는
+# "패턴 겹침" 표시와 오늘의 1등 동률 우선순위에만 쓰고, 점수 자체
+# (금색 60-69점 구간 포함)는 바꾸지 않는다. 눌림목·구조전환(돌파)
+# 카드 배지는 같은 탐지를 참고 표시로만 붙인다 (그 모드 기준 검증 아님).
+# 아래 _pinbar/detect_patterns는 캔들 패턴 백테스트
+# (candle_pattern_backtest.py)의 탐지 규칙을 그대로 이식한 것이다.
+# 규칙을 바꾸면 백테스트 수치와 어긋나므로 임의 변경 금지 (바꾸려면
+# 새 가설로 다시 백테스트).
+def _pinbar(b, direction):
+    rng = b[2] - b[3]
+    if rng <= 0: return False
+    body = abs(b[4] - b[1])
+    if direction > 0:
+        lower = min(b[1], b[4]) - b[3]
+        return lower >= 0.6*rng and body <= 0.3*rng and b[4] >= b[3] + 2*rng/3
+    upper = b[2] - max(b[1], b[4])
+    return upper >= 0.6*rng and body <= 0.3*rng and b[4] <= b[3] + rng/3
+
+def detect_patterns(bars, i, atr):
+    """반환: (롱 패턴 이름 목록, 숏 패턴 이름 목록). 마감봉 i까지만 사용."""
+    longs, shorts = [], []
+    if i < 25 or not atr or atr <= 0: return longs, shorts
+    b, p = bars[i], bars[i-1]
+    o, h, l, c = b[1], b[2], b[3], b[4]
+    # 핀바 / 윗꼬리핀바
+    if _pinbar(b, 1): longs.append("핀바")
+    if _pinbar(b, -1): shorts.append("윗꼬리핀바")
+    # 음봉 장악형 / (참고) 양봉 장악형은 표에 없어 제외
+    if c < o and p[4] > p[1] and o >= p[4] and c <= p[1]: shorts.append("음봉장악형")
+    # 흑삼병=삼까마귀 (합침)
+    last3 = bars[i-2:i+1]
+    if all(x[4] < x[1] for x in last3) and last3[0][4] > last3[1][4] > last3[2][4] \
+       and all((x[1]-x[4]) >= 0.5*atr for x in last3):
+        shorts.append("흑삼병")
+    # 윗꼬리 연발: 최근 3봉 중 2봉 이상 윗꼬리 >= 몸통 2배
+    cnt = 0
+    for x in last3:
+        body = abs(x[4]-x[1]); upper = x[2]-max(x[1], x[4])
+        if upper >= 2*max(body, 0.05*atr) and upper >= 0.3*atr: cnt += 1
+    if cnt >= 2: shorts.append("윗꼬리연발")
+    # 눌림 스파이크 로우: 직전 봉 핀바 + 이번 봉 양봉이 직전 고점 돌파 마감
+    if _pinbar(p, 1) and c > o and c > p[2]: longs.append("눌림스파이크로우")
+    # 역V자: 최근 6봉 1.5ATR 이상 급등 후 고점 대비 0.5ATR 되돌림 음봉 마감
+    win6 = bars[i-6:i+1]
+    peak = max(x[2] for x in win6); trough_before = min(x[3] for x in bars[i-12:i-5])
+    if peak - trough_before >= 1.5*atr and peak - c >= 0.5*atr and c < o and h >= peak - 0.2*atr:
+        shorts.append("역V자")
+    # 더블바텀 / 더블탑: 최근 20봉 두 극점 비슷 + 넥라인 종가 돌파(이번 봉에서 처음)
+    win = bars[i-20:i]
+    if len(win) == 20:
+        lows = sorted(range(20), key=lambda j: win[j][3])[:6]
+        done = False
+        for a in lows:
+            for bb in lows:
+                if bb - a >= 4 and abs(win[a][3]-win[bb][3]) <= 0.3*atr:
+                    neck = max(x[2] for x in win[a:bb+1])
+                    if c > neck and p[4] <= neck and not done:
+                        longs.append("더블바텀"); done = True
+        highs = sorted(range(20), key=lambda j: -win[j][2])[:6]
+        done = False
+        for a in highs:
+            for bb in highs:
+                if bb - a >= 4 and abs(win[a][2]-win[bb][2]) <= 0.3*atr:
+                    neck = min(x[3] for x in win[a:bb+1])
+                    if c < neck and p[4] >= neck and not done:
+                        shorts.append("더블탑"); done = True
+    # 상승플래그 돌파: 12~4봉 전 2ATR 이상 상승, 최근 4봉 좁은 횡보, 이번 봉 상단 돌파 마감
+    impulse_low = min(x[3] for x in bars[i-14:i-8])
+    impulse_high = max(x[2] for x in bars[i-10:i-3])
+    flag = bars[i-4:i]
+    if impulse_high - impulse_low >= 2*atr and max(x[2] for x in flag) - min(x[3] for x in flag) <= 1.2*atr \
+       and c > max(x[2] for x in flag) and p[4] <= max(x[2] for x in flag):
+        longs.append("상승플래그돌파")
+    # 디센딩트라이앵글 하방돌파: 최근 12봉 저점 평평, 고점 낮아짐, 지지 종가 이탈
+    win12 = bars[i-12:i]
+    sup = min(x[3] for x in win12)
+    first_h = max(x[2] for x in win12[:6]); second_h = max(x[2] for x in win12[6:])
+    low_spread = max(x[3] for x in win12) - sup
+    if second_h < first_h - 0.3*atr and low_spread <= 1.5*atr and c < sup and p[4] >= sup:
+        shorts.append("디센딩트라이앵글돌파")
+    # 상승쐐기 상방돌파: 최근 12봉 고점·저점 모두 상승하며 폭 축소, 상단 돌파 마감
+    fh = max(x[2] for x in win12[:6]); sh = max(x[2] for x in win12[6:])
+    fl = min(x[3] for x in win12[:6]); sl = min(x[3] for x in win12[6:])
+    if sh > fh and sl > fl and (sh-sl) < (fh-fl) and c > sh and p[4] <= sh:
+        longs.append("상승쐐기돌파")
+    # 역헤드앤숄더: 왼어깨/머리/오른어깨 저점 + 넥라인 종가 돌파
+    left = min(x[3] for x in bars[i-18:i-12]); head = min(x[3] for x in bars[i-12:i-6])
+    right = min(x[3] for x in bars[i-6:i])
+    neck = max(max(x[2] for x in bars[i-12:i-6]), max(x[2] for x in bars[i-6:i])) - 0.5*atr
+    if head < left - 0.2*atr and head < right - 0.2*atr and abs(left-right) <= 0.8*atr \
+       and c > neck and p[4] <= neck:
+        longs.append("역헤드앤숄더")
+    return longs, shorts
+
+
+def candle_patterns(candles):
+    """마감 4시간봉 기준 패턴 탐지. 반환 {"long": [...], "short": [...]}.
+
+    스캐너 캔들(dict)을 백테스트 bars 형식 [시각, 시가, 고가, 저가,
+    종가]로 바꿔 detect_patterns를 그대로 호출한다. ATR은 백테스트의
+    atr_series 마지막 값과 같은 계산(최근 14개 TR 평균)인 atr()를 쓴다.
+    candles는 klines()가 마감봉만 남긴 목록이라 미마감 봉은 안 들어간다.
+    """
+    if not candles or len(candles) < 26:
+        return {"long": [], "short": []}
+    bars = [[c["start"], c["open"], c["high"], c["low"], c["close"]]
+            for c in candles]
+    longs, shorts = detect_patterns(bars, len(bars) - 1, atr(candles))
+    return {"long": longs, "short": shorts}
 
 # ---------- 눌림목 재진입 (실전 후보 — 365일 검증 통과) ----------
 # 추세 점수와 무관한 별도 규칙이다. 규칙은 백테스트 결과를 보기 전에 아래로
@@ -1484,6 +1600,9 @@ def _run_scan_fresh(on_progress, bar_close_ms):
                         return None
                     pullback = pullback_scan_candidate(c4h[-220:], c1d_recent, price)
                     structure = structure_scan_candidate(c4h[-220:], c1d, price)
+                    # 캔들 패턴: 마지막 마감 4h봉 기준 탐지 (배지 표시와
+                    # 오늘의 1등 동률 우선순위 전용, 점수에는 안 들어감).
+                    patterns = candle_patterns(c4h)
                     # 현재가(티커 lastPrice)는 참고 표시 전용 livePrice로만
                     # 넘긴다. 점수·신호·순위 계산에는 절대 넣지 않는다.
                     try:
@@ -1491,7 +1610,8 @@ def _run_scan_fresh(on_progress, bar_close_ms):
                     except (TypeError, ValueError):
                         live_price = None
                     return {"metrics": metrics, "pullback": pullback,
-                            "structure": structure, "livePrice": live_price,
+                            "structure": structure, "patterns": patterns,
+                            "livePrice": live_price,
                             "chart": mini_chart_data(c4h),
                             "chart1d": mini_chart_data(c1d, bars=60, sig=5),
                             "turnover": turnover_closed}
@@ -1523,6 +1643,8 @@ def _run_scan_fresh(on_progress, bar_close_ms):
                        for x in scanned if x is not None}
     live_by_symbol = {x["metrics"]["symbol"]: x.get("livePrice")
                       for x in scanned if x is not None}
+    patterns_by_symbol = {x["metrics"]["symbol"]: x.get("patterns")
+                          for x in scanned if x is not None}
     rows = []
     for m in valid:
         pct = rs_pct.get(m["symbol"], 50)
@@ -1553,6 +1675,7 @@ def _run_scan_fresh(on_progress, bar_close_ms):
             "daily": m["daily"],
             "chart": chart_by_symbol.get(m["symbol"], (None, None))[0],
             "chart1d": chart_by_symbol.get(m["symbol"], (None, None))[1],
+            "patterns": patterns_by_symbol.get(m["symbol"]),
             "long": score_side(m, 1, pct),
             "short": score_side(m, -1, pct),
             "scoreDelta": None,
@@ -1596,7 +1719,7 @@ def _run_scan_fresh(on_progress, bar_close_ms):
             "tp1": pb["tp1"], "tp2": pb["tp2"],
             "riskPct": pb["riskPct"], "stopWidthAtr": pb["stopWidthAtr"],
             "daily": pb["daily"], "reason": reason, "chart": x.get("chart"),
-            "chart1d": x.get("chart1d"),
+            "chart1d": x.get("chart1d"), "patterns": x.get("patterns"),
             "grade": grade["grade"], "gradeFlaws": grade["gradeFlaws"],
             "gradeFlawCount": grade["gradeFlawCount"],
             "gradeReason": grade["gradeReason"],
@@ -1641,7 +1764,7 @@ def _run_scan_fresh(on_progress, bar_close_ms):
             "checks": st["checks"], "checkScore": st["checkScore"],
             "grade": st["grade"], "gradeLabel": st["gradeLabel"],
             "daily": st["daily"], "reason": reason, "chart": x.get("chart"),
-            "chart1d": x.get("chart1d"),
+            "chart1d": x.get("chart1d"), "patterns": x.get("patterns"),
         })
     # 체크 4점(강함)만 남으므로 최근 신호·거래대금순으로 정렬한다.
     structure_rows.sort(key=lambda r: (r["signalBarsAgo"],
@@ -3251,6 +3374,51 @@ const againstStripe=(dir)=>isAgainst(dir)?'box-shadow:inset 5px 0 0 var(--short)
 function trendStrengthBadge(side){if(!side||!(side.trend>=24))return'';const very=side.trend>=27;const label=very?'추세강도 매우 강함':'추세강도 강함';return `<span class="badge" style="color:${very?'#fff':'var(--ema50)'};background:${very?'var(--ema50)':'color-mix(in srgb,var(--ema50) 20%,transparent)'};border:1px solid var(--ema50);font-size:12px;padding:3px 8px;font-weight:800">${label} ${fmtScore(side.trend)}/30</span>`}
 // 통과 방식 배지 (표시 전용): 추세/눌림/돌파 중 어떤 조건으로 뽑혔는지 카드 상단에 표시
 function passModeBadge(mode){const m={trend:['추세','var(--gold)','#111'],pullback:['눌림','var(--accent)','#fff'],structure:['돌파','var(--entry)','#fff']}[mode];if(!m)return'';return `<span class="badge" data-pass-mode="${mode}" style="color:${m[2]};background:${m[1]};border:1px solid ${m[1]};font-size:12px;padding:3px 9px;font-weight:800">${m[0]}</span>`}
+
+// --- 캔들 패턴 배지 (마감 4시간봉 기준, 점수 무변경) ---
+// 검증: 금색 추세 후보 기준 365일, 패턴 겹침 564건 +0.134R vs
+// 패턴 없음 866건 +0.079R, 전반·후반·비용 2배 플러스. 아이콘은
+// 패턴 모양을 참고해 직접 그린 작은 인라인 SVG다 (이미지 복사 아님).
+const PATTERN_ICON_PATHS={
+ '핀바':'<line x1="12" y1="1" x2="12" y2="15"/><rect x="9" y="1.5" width="6" height="3.5" fill="currentColor" stroke="none"/>',
+ '윗꼬리핀바':'<line x1="12" y1="1" x2="12" y2="15"/><rect x="9" y="11" width="6" height="3.5" fill="currentColor" stroke="none"/>',
+ '음봉장악형':'<rect x="3.5" y="5" width="5" height="5"/><rect x="12.5" y="2" width="7" height="11" fill="currentColor" stroke="none"/>',
+ '흑삼병':'<line x1="4" y1="1" x2="4" y2="8"/><rect x="1.8" y="2" width="4.4" height="5" fill="currentColor" stroke="none"/><line x1="12" y1="4.5" x2="12" y2="11.5"/><rect x="9.8" y="5.5" width="4.4" height="5" fill="currentColor" stroke="none"/><line x1="20" y1="8" x2="20" y2="15"/><rect x="17.8" y="9" width="4.4" height="5" fill="currentColor" stroke="none"/>',
+ '윗꼬리연발':'<line x1="4" y1="1" x2="4" y2="14"/><rect x="2" y="11" width="4" height="3" fill="currentColor" stroke="none"/><line x1="12" y1="1" x2="12" y2="14"/><rect x="10" y="11" width="4" height="3" fill="currentColor" stroke="none"/><line x1="20" y1="1" x2="20" y2="14"/><rect x="18" y="11" width="4" height="3" fill="currentColor" stroke="none"/>',
+ '눌림스파이크로우':'<line x1="6" y1="5" x2="6" y2="15"/><rect x="3.8" y="5" width="4.4" height="3" fill="currentColor" stroke="none"/><line x1="17" y1="1" x2="17" y2="11"/><rect x="14.8" y="2.5" width="4.4" height="7" fill="currentColor" stroke="none"/><line x1="2" y1="5" x2="22" y2="5" stroke-dasharray="2 2"/>',
+ '더블바텀':'<polyline points="2,3 6,13 10,6 14,13 18,3"/><line x1="10" y1="6" x2="22" y2="6" stroke-dasharray="2 2"/>',
+ '더블탑':'<polyline points="2,13 6,3 10,10 14,3 18,13"/><line x1="10" y1="10" x2="22" y2="10" stroke-dasharray="2 2"/>',
+ '상승플래그돌파':'<polyline points="2,14 8,5"/><polyline points="8,5 15,7 15,11 8,9"/><polyline points="15,9 21,3"/><polyline points="17.5,3 21,3 21,6.5"/>',
+ '상승쐐기돌파':'<polyline points="2,12 16,6"/><polyline points="2,15 16,9.5"/><polyline points="16,7.5 22,2.5"/><polyline points="18.8,2.5 22,2.5 22,5.7"/>',
+ '역헤드앤숄더':'<polyline points="1,4 5,10 8,5 12,14 16,5 19,10 23,4"/><line x1="1" y1="5" x2="23" y2="5" stroke-dasharray="2 2"/>',
+ '역V자':'<polyline points="2,14 12,2 22,14"/>',
+ '디센딩트라이앵글돌파':'<polyline points="2,2 16,9"/><line x1="2" y1="11" x2="16" y2="11"/><polyline points="16,10 21,15"/><polyline points="17.8,15 21,15 21,11.8"/>'};
+const PATTERN_LEGEND=[
+ ['핀바','롱','긴 아래꼬리 — 아래에서 사서 끌어올린 봉'],
+ ['눌림스파이크로우','롱','핀바 다음 봉이 그 고점을 돌파 마감'],
+ ['더블바텀','롱','W 모양 두 번 바닥 + 넥라인 돌파 마감'],
+ ['상승플래그돌파','롱','급등 뒤 좁은 횡보, 상단 돌파 마감'],
+ ['상승쐐기돌파','롱','고점·저점 오르며 폭 축소, 상단 돌파 마감'],
+ ['역헤드앤숄더','롱','세 바닥(가운데가 가장 깊음) + 넥라인 돌파 마감'],
+ ['윗꼬리핀바','숏','긴 윗꼬리 — 위에서 팔아 눌린 봉'],
+ ['음봉장악형','숏','음봉이 앞 양봉 몸통을 감싸며 마감'],
+ ['흑삼병','숏','음봉 3개가 연속으로 낮아지며 마감'],
+ ['윗꼬리연발','숏','최근 3봉 중 2봉 이상 긴 윗꼬리'],
+ ['역V자','숏','급등 뒤 고점에서 꺾여 음봉 마감'],
+ ['더블탑','숏','M 모양 두 번 천장 + 넥라인 이탈 마감'],
+ ['디센딩트라이앵글돌파','숏','저점 평평·고점 낮아짐, 지지 이탈 마감']];
+function patternIcon(name){const p=PATTERN_ICON_PATHS[name]||'';
+ return `<svg viewBox="0 0 24 16" width="24" height="16" aria-hidden="true" style="flex:none" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`}
+function patternNames(row,dir){const p=row&&row.patterns;if(!p)return{same:[],opp:[]};
+ return{same:(dir==='long'?p.long:p.short)||[],opp:(dir==='long'?p.short:p.long)||[]}}
+// 카드 방향과 같은 패턴이면 "패턴 겹침" 배지, 반대 패턴만 있으면
+// 참고 경고 배지(진입 금지 아님). 옛 스캔(patterns 없음)은 표시 없음.
+function patternBadgesHtml(row,dir){const{same,opp}=patternNames(row,dir);
+ const dirColor=dir==='long'?'var(--long)':'var(--short)';
+ if(same.length)return `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${same.map(n=>`<span class="badge" data-candle-pattern="${esc(n)}" style="display:inline-flex;align-items:center;gap:5px;color:${dirColor};background:color-mix(in srgb,${dirColor} 14%,transparent);border:1px solid ${dirColor};font-size:12px;padding:3px 8px;font-weight:700">${patternIcon(n)}패턴 겹침 · ${esc(n)}</span>`).join('')}</div>`;
+ if(opp.length)return `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${opp.map(n=>`<span class="badge" data-candle-pattern-opp="${esc(n)}" style="display:inline-flex;align-items:center;gap:5px;color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent);border:1px dashed var(--warn);font-size:12px;padding:3px 8px;font-weight:700">⚠ 참고 경고 · 반대 패턴 ${patternIcon(n)}${esc(n)} (진입 금지 아님)</span>`).join('')}</div>`;
+ return''}
+function patternLegendHtml(){return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px 14px;margin:8px 0">${PATTERN_LEGEND.map(([n,d,desc])=>`<div style="display:flex;align-items:center;gap:8px;color:${d==='롱'?'var(--long)':'var(--short)'}">${patternIcon(n)}<span style="color:var(--text)"><b>${n}</b> <span class="dim">(${d}) ${desc}</span></span></div>`).join('')}</div>`}
 function scoreReasonLine(item){
  const side=item.side;if(!side)return'';
  const trendPart=side.trend>=24?`<span style="color:#fff;background:var(--ema50);border-radius:4px;padding:1px 5px;font-weight:800">추세 ${fmtScore(side.trend)}/30</span>`:scorePart('추세',side.trend,30);
@@ -3472,7 +3640,7 @@ function guideHtml(){return `<details class="guide"><summary>매매법과 종목
 <li><b style="color:var(--text)">일봉 흐름 한 줄</b> — 모든 카드에 일봉 EMA20/50 배열과 마감 종가 위치, 기울기를 쉬운 말로 보여줍니다. ${hl('var(--long)','4시간봉과 같은 방향이면 우호적')}, ${hl('var(--short)','반대면 빨간 경고')}로 반등·휩쏘 가능성을 알립니다. 점수에는 반영하지 않는 표시입니다.</li>
 <li><b style="color:var(--text)">핵심 먼저 보기</b> — 기본 화면은 ${hl('var(--gold)','★ 금색')}·60점대 종목을 먼저 보여주고 나머지는 "그 외 종목 N개 펼치기"로 접어둡니다. 전부 한 번에 보려면 "전체 보기"를 누르세요. 순위와 정렬은 그대로입니다.</li>
 <li><b style="color:var(--text)">왜 후보인가</b> — ★ 금색 카드에는 큰 흐름·점수 강점·자리·손절폭·주의점을 3~4줄로 자동 정리해 보여줍니다. 후보 설명일 뿐 추천이 아닙니다.</li>
-<li><b style="color:var(--text)">오늘의 1등 종목 판정</b> — BTC 배너 바로 아래 카드입니다. 금색 ★ 후보 중 아래 6체크 통과 수가 가장 많은 1개를 골라(통과 수가 같으면 점수·일봉 흐름 일치·BTC 방향을 종합한 선정 점수, 그래도 같으면 거래대금 순), ① BTC 방향 일치(순행/횡보 통과, 역행 실패) ② 일봉 흐름 일치 ③ 60–69점 ④ 손절폭 0.5~2.5×ATR + 2R 공간 ⑤ 펀딩 연환산 10% 이하 ⑥ EMA20 거리 2.5×ATR 이하, 6개 규칙 숫자로만 판정합니다. 전부 통과하면 진입 판정과 진입가·손절가·1R/2R·계산기 수량이 나오고, 하나라도 실패하면 보류와 실패 이유가 나옵니다. 6체크 통과해도 현재가가 마감 종가에서 0.5×ATR 이상 벗어나면 과열·이탈로 보류합니다. 금색 후보가 없으면 "오늘은 후보 없음, 쉬세요"가 결론입니다. 선정 점수와 판정은 확률·추천 단정이 아닙니다.</li>
+<li><b style="color:var(--text)">오늘의 1등 종목 판정</b> — BTC 배너 바로 아래 카드입니다. 금색 ★ 후보 중 아래 6체크 통과 수가 가장 많은 1개를 골라(통과 수가 같으면 패턴 겹침 있는 쪽, 그다음 점수·일봉 흐름 일치·BTC 방향을 종합한 선정 점수, 그래도 같으면 거래대금 순), ① BTC 방향 일치(순행/횡보 통과, 역행 실패) ② 일봉 흐름 일치 ③ 60–69점 ④ 손절폭 0.5~2.5×ATR + 2R 공간 ⑤ 펀딩 연환산 10% 이하 ⑥ EMA20 거리 2.5×ATR 이하, 6개 규칙 숫자로만 판정합니다. 전부 통과하면 진입 판정과 진입가·손절가·1R/2R·계산기 수량이 나오고, 하나라도 실패하면 보류와 실패 이유가 나옵니다. 6체크 통과해도 현재가가 마감 종가에서 0.5×ATR 이상 벗어나면 과열·이탈로 보류합니다. 금색 후보가 없으면 "오늘은 후보 없음, 쉬세요"가 결론입니다. 선정 점수와 판정은 확률·추천 단정이 아닙니다.</li>
 <li><b style="color:var(--text)">방향</b> — ${hl('var(--long)','롱(초록)')}은 상승 쪽, ${hl('var(--short)','숏(빨강)')}은 하락 쪽 채점이 높다는 뜻입니다.</li>
 <li>${hl('var(--warn)','무효화 가격')}은 손절 후보입니다. 괄호 안 %가 손절폭입니다.</li>
 <li><b style="color:var(--text)">ATR</b>은 변동성 크기입니다. ATR %가 클수록 손절폭과 포지션 크기 조절이 중요해집니다.</li>
@@ -3518,10 +3686,15 @@ function guideHtml(){return `<details class="guide"><summary>매매법과 종목
 <li><b style="color:var(--text)">판정 결과 (기준은 미리 정함)</b> — 체크 4점 기대값이 ${hl('var(--long)','전반·후반 모두 플러스')}이고 ${hl('var(--long)','비용 2배에서도 플러스')}면 실전 후보로 정해뒀고, 최종 재검증이 기준을 통과했습니다. 거래 30건 미만 구간은 표본 부족으로 표시합니다. 백테스트 본 결과 전체가 체크 4점 전용이라, 이어짐/바뀜/횡보 돌파 종류별 성적만 따로 분해해 봅니다.</li>
 <li><b style="color:var(--text)">가상 진입 기록</b> — 표시된 체크 4점 후보만 종류·체크점수와 함께 성적표에 "구조전환"으로 새로 기록합니다 (마감 종가 진입, 다음 4시간봉부터 판정, 열린 기록과 같은 종목·방향이거나 같은 신호 봉이면 중복 기록 안 함). 기존 구조전환 기록(3점 이하 포함)은 지우지 않고 원래 규칙으로 계속 판정합니다.</li>
 </ul>
-<h2>7. 색상 규칙</h2>
+<h2>7. 캔들 패턴 배지 — 패턴 겹침</h2>
+<p>추세·눌림·돌파 <b style="color:var(--text)">모든 종목 카드</b>에, 마지막 <b style="color:var(--text)">마감 4시간봉</b> 기준으로 카드 방향과 <b style="color:var(--text)">같은 방향 패턴</b>이 보이면 모양 아이콘과 함께 <b style="color:var(--text)">"패턴 겹침 · 패턴 이름"</b> 배지가 붙습니다. 반대 방향 패턴만 있으면 노란 <b style="color:var(--text)">"참고 경고 · 반대 패턴 (진입 금지 아님)"</b> 배지가 붙습니다 — 참고만 하라는 뜻이지 진입 금지가 아닙니다.</p>
+<p class="note"><b style="color:var(--text)">검증 기록</b> — 금색 추세 후보 기준 365일 백테스트에서 패턴 겹침 <b style="color:var(--text)">564건 기대값 +0.134R</b>, 패턴 없음 <b style="color:var(--text)">866건 +0.079R</b>이었고 전반·후반·비용 2배 모두 플러스라 판정 기준을 통과했습니다. 그래서 오늘의 1등은 6체크 통과 수가 같으면 패턴 겹침 있는 쪽을 먼저 고릅니다. <b style="color:var(--text)">점수 자체는 바꾸지 않습니다</b> (금색 60–69점 구간 그대로). 검증은 금색 추세 후보 기준이며, 눌림목·돌파(구조전환) 카드의 패턴 배지는 같은 탐지를 붙인 <b style="color:var(--text)">참고 표시</b>입니다.</p>
+<p><b style="color:var(--text)">아이콘 범례</b> — 초록은 롱 패턴, 빨강은 숏 패턴입니다.</p>
+${patternLegendHtml()}
+<h2>8. 색상 규칙</h2>
 <p>${hl('var(--gold)','★ 금색 = 진입 후보 (60점대·역행 아님·돌파 아님)')} ${hl('var(--gold)','눌림목 A등급 = 금색 배지')} ${hl('var(--accent)','B등급 = 보통 배지')} ${hl('var(--dim)','C등급 = 회색 배지')} ${hl('var(--gold)','구조전환 강함(체크 4점) = 금색 배지')} ${hl('#e07b00','주황 = 과확장 주의 (70점 이상)')} ${hl('var(--dim)','회색 = 관찰 (50점대)')} ${hl('var(--entry)','파랑 = 추천 진입가')} ${hl('var(--long)','초록 = 롱·익절')} ${hl('var(--short)','빨강 = 숏·손절')} ${hl('var(--warn)','노랑 = 주의·경고')} <span style="color:#fff;background:var(--short);border-radius:4px;padding:1px 6px;font-weight:700">⚠ BTC 역행 = 비트코인과 반대 방향 (빨간 배지·왼쪽 빨간 띠)</span></p>
 <p>색만이 아니라 텍스트 라벨도 함께 표시하니, 라벨을 기준으로 읽으시면 됩니다.</p>
-<h2>8. 포지션 수량 계산기 사용법</h2>
+<h2>9. 포지션 수량 계산기 사용법</h2>
 <p>${hl('var(--entry)','리스크%')}는 <b style="color:var(--text)">한 번 틀려 손절했을 때 계좌에서 잃는 비율</b>입니다. 리스크 1%면 어떤 종목이든 손절 시 계좌의 1%만 잃도록 수량이 정해집니다.</p>
 ${sizingSteps()}${sizingExample()}
 </div></details>`}
@@ -3637,20 +3810,23 @@ function todayTopPickHtml(){if(!scan)return'';
   <p style="margin:8px 0 0;font-size:18px;font-weight:700">오늘은 후보 없음, 쉬세요</p>
   <p class="small dim" style="margin:6px 0 0;line-height:1.6">${why} 규칙에 맞는 후보가 없는 날은 진입하지 않는 것이 이 판정의 결론입니다.</p></section>`}
  // 선정 1순위 기준: 6체크 통과 수가 가장 많은 후보. 통과 수가 같으면
- // 선정 점수(BTC 순행 +2/횡보 0, 일봉 일치 +2/횡보·확인 불가 0/반대 −2,
+ // 패턴 겹침(카드 방향과 같은 캔들 패턴) 있는 쪽, 그다음 선정 점수
+ // (BTC 순행 +2/횡보 0, 일봉 일치 +2/횡보·확인 불가 0/반대 −2,
  // 점수 (점수−60)/10)로 가르고, 그래도 같으면 거래대금 큰 쪽. 확률 아님.
  const ranked=gold.map(item=>{const al=btcAlignment(item.dir,scan.btcRegime.kind);const dk=dailyFlowKind(dailyOf(item));
   const btcPts=al==='aligned'?2:0;
   const dailyPts=dk&&dk!=='sideways'?(((dk==='up')===(item.dir==='long'))?2:-2):0;
   const scorePts=(item.score-60)/10;
   const res=topPickChecks(item);
-  return{item,al,dk,btcPts,dailyPts,scorePts,res,passCount:res.passCount,rankScore:btcPts+dailyPts+scorePts}})
-  .sort((a,b)=>b.passCount-a.passCount||b.rankScore-a.rankScore||b.item.row.turnover24h-a.item.row.turnover24h||b.item.score-a.item.score);
+  const samePatterns=patternNames(item.row,item.dir).same;
+  return{item,al,dk,btcPts,dailyPts,scorePts,res,samePatterns,patternOverlap:samePatterns.length>0?1:0,passCount:res.passCount,rankScore:btcPts+dailyPts+scorePts}})
+  .sort((a,b)=>b.passCount-a.passCount||b.patternOverlap-a.patternOverlap||b.rankScore-a.rankScore||b.item.row.turnover24h-a.item.row.turnover24h||b.item.score-a.item.score);
  const top=ranked[0],{row,dir,side}=top.item;const dirKo=dir==='long'?'롱':'숏';const dirColor=dir==='long'?'var(--long)':'var(--short)';
  const res=top.res;
  const btcTxt=top.al==='aligned'?'BTC 순행':top.al==='sideways'?'BTC 횡보':'BTC 역행';
  const dailyTxt=!top.dk?'일봉 확인 불가':top.dk==='sideways'?'일봉 횡보·혼조':top.dailyPts>0?'일봉 흐름 일치':'일봉 흐름 반대';
- const reason=`선정 이유 — 금색 ★ 후보 ${gold.length}개 중 6체크 통과 ${top.passCount}개로 가장 많음 (통과 수가 같으면 선정 점수로 가름: ${btcTxt} ${top.btcPts>=0?'+':''}${top.btcPts}점 + ${dailyTxt} ${top.dailyPts>=0?'+':''}${top.dailyPts}점 + 점수 ${fmtScore(top.item.score)}점 ${top.scorePts.toFixed(2)}점 = 선정 점수 ${top.rankScore.toFixed(2)} · 순서 정하기용 숫자이며 확률이 아닙니다)`;
+ const patternTxt=top.samePatterns.length?`패턴 겹침 있음 (${top.samePatterns.join('·')})`:'패턴 겹침 없음';
+ const reason=`선정 이유 — 금색 ★ 후보 ${gold.length}개 중 6체크 통과 ${top.passCount}개로 가장 많음 · ${patternTxt} (통과 수가 같으면 패턴 겹침 있는 쪽, 그다음 선정 점수로 가름: ${btcTxt} ${top.btcPts>=0?'+':''}${top.btcPts}점 + ${dailyTxt} ${top.dailyPts>=0?'+':''}${top.dailyPts}점 + 점수 ${fmtScore(top.item.score)}점 ${top.scorePts.toFixed(2)}점 = 선정 점수 ${top.rankScore.toFixed(2)} · 순서 정하기용 숫자이며 확률이 아닙니다)`;
  const liveWarn=livePriceWarning(row,dir);
  const verdict=res.allPass&&!liveWarn
   ?`<span class="badge" style="color:#fff;background:var(--accent);font-size:13px;padding:4px 10px">규칙 판정: 진입 (6체크 전부 통과)</span>`
@@ -3681,6 +3857,7 @@ function todayTopPickHtml(){if(!scan)return'';
  <span class="badge" style="color:var(--gold);background:color-mix(in srgb,var(--gold-strong) 20%,transparent);border:1px solid var(--gold-strong)">★ 진입 후보 ${fmtScore(top.item.score)}점</span>
  <span class="num" style="margin-left:auto;font-weight:700">${fmtPrice(row.price)}</span>
  <span class="num small" style="color:${colorOf(row.change24h)}">24h ${pct(row.change24h)}</span></div>
+ ${patternBadgesHtml(row,dir)}
  <p class="small" style="margin:8px 0 0">${verdict}</p>
  <p class="num xs dim" style="margin:8px 0 0;line-height:1.6">${esc(reason)}</p>
  ${livePriceLine(row,dir)}${checksHtml}${body}</section>`}
@@ -3708,6 +3885,7 @@ function pullbackCard(row,rank){const dir=row.dir;const dirColor=dir==='long'?'v
  <span class="num" style="margin-left:auto;font-weight:700">${fmtPrice(row.price)}</span>
  <span class="num small" style="color:${colorOf(row.change24h)}">24h ${pct(row.change24h)}</span></div>
  ${scan&&scan.btcRegime?`<div>${marketChip(dir,scan.btcRegime)}</div>`:'<p class="xs" style="margin:6px 0 0;color:var(--warn)">BTC 국면 확인 불가 — 다시 스캔하면 순행/역행이 표시됩니다</p>'}
+ ${patternBadgesHtml(row,dir)}
  <p class="small" style="margin:8px 0 0;line-height:1.55"><b>이유</b> — ${esc(row.reason)}${row.gradeReason?` <b>등급 근거</b> — ${esc(row.gradeReason)} <span class="dim">(셋업 품질 등급 · 점수·확률 아님)</span>`:''}</p>
  <p class="num xs" style="margin:6px 0 0;color:var(--dim)">EMA20 ${fmtPrice(row.ema20)} · 마감 종가와 거리 <b style="color:${colorOf(row.distEmaPct)}">${pct(row.distEmaPct,2)}</b> (${row.distEmaAtr>0?'+':''}${row.distEmaAtr.toFixed(2)}×ATR) · 터치 후 ${row.touchBarsAgo}봉 경과 · 손절폭 ${row.stopWidthAtr.toFixed(2)}×ATR (${row.riskPct.toFixed(1)}%)</p>
  ${dailyFlowLine({row,dir})}${livePriceLine(row,dir)}
@@ -3761,6 +3939,7 @@ function structureCard(row,rank){const dir=row.dir;const dirColor=dir==='long'?'
  <span class="num" style="margin-left:auto;font-weight:700">${fmtPrice(row.price)}</span>
  <span class="num small" style="color:${colorOf(row.change24h)}">24h ${pct(row.change24h)}</span></div>
  ${scan&&scan.btcRegime?`<div>${marketChip(dir,scan.btcRegime)}</div>`:'<p class="xs" style="margin:6px 0 0;color:var(--warn)">BTC 국면 확인 불가 — 다시 스캔하면 순행/역행이 표시됩니다</p>'}
+ ${patternBadgesHtml(row,dir)}
  <p class="small" style="margin:8px 0 0;line-height:1.55"><b>이유</b> — ${esc(row.reason)}</p>
  <p class="num xs" style="margin:6px 0 0;color:var(--dim)">돌파선(최근 스윙 ${dir==='long'?'고점':'저점'}) <b style="color:var(--text)">${fmtPrice(row.level)}</b> · 마감 종가 거리 <b style="color:${chase?'var(--warn)':'var(--text)'}">${row.distLevelAtr.toFixed(2)}×ATR</b> · 신호 ${row.signalBarsAgo===0?'직전 마감봉':row.signalBarsAgo+'봉 전'} · 손절폭 ${row.stopWidthAtr.toFixed(2)}×ATR (${row.riskPct.toFixed(1)}%)</p>
  ${chase?`<p class="warnbox" style="background:color-mix(in srgb,var(--warn) 14%,transparent)">⚠ 마감 종가가 돌파선에서 ${row.distLevelAtr.toFixed(2)}×ATR 벌어졌습니다 — 과열 추격 주의, 되돌림을 기다리거나 수량을 줄이세요.</p>`:''}
@@ -3859,6 +4038,7 @@ function rowCard(item,rank){const{row,side,dir}=item;const dirColor=dir==='long'
  ${dailyFlowLine(item)}
  ${scoreReasonLine(item)}
  ${chips.length?`<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${chips.map(c=>`<span class="badge" style="color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)">${c}</span>`).join('')}</div>`:''}
+ ${patternBadgesHtml(row,dir)}
  </button>
  <button style="align-self:flex-start;padding:12px;font-size:20px;color:${watched?'var(--warn)':'var(--dim)'}" onclick="toggleWatch('${row.symbol}')" aria-label="관심종목">${watched?'★':'☆'}</button>
  </div>
