@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.24.29",
+  "version": "2026.12.24.30",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/scanner.py",
-  "sha256": "7321251ee6ce3b5d0d6e4152f6157138fcb2110d0bfc70a6e525d606c7a301f1",
-  "notes": "스캔은 누를 때마다 새로 조회, 점수는 마감봉 기준, 현재가는 참고만"
+  "sha256": "4563795adf009ff1392d705c5d7bec415e96c6e92a8759d95607cbd46bb610aa",
+  "notes": "현재가 과열·이탈 경고 추가 (마감 종가에서 0.5xATR 이상 벗어나면 경고, 오늘의 1등 보류)"
 }
