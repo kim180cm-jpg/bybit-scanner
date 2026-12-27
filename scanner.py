@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #  5) 가상 기록/성적표 (paper_trades.json 보존, 내보내기/가져오기)
 #  6) 백테스트 결과 글자 복사
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.27"
+SCANNER_VERSION = "2026.12.24.28"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -646,8 +646,8 @@ def score_side(m, direction, rs_percentile):
     if m["oiChg"] is not None and m["oiChg"] > 0.3:
         penalty += 5 * clamp((m["oiChg"] - 0.3) / 0.7, 0, 1)
         warnings.append(f"미결제약정 24h +{m['oiChg'] * 100:.0f}% 급증")
-    if m["spreadPct"] > 0.05:
-        penalty += 3 * clamp((m["spreadPct"] - 0.05) / 0.1, 0, 1)
+    # 스프레드는 실시간 값이라 같은 마감 구간 안에서도 점수가 흔들린다.
+    # 유동성 필터(<=0.15%)로만 쓰고 점수 감점에서는 뺀다 (2026-12-27 고정).
     penalty = clamp(penalty, 0, 15)
 
     structural = m["swingLow10"] if direction == 1 else m["swingHigh10"]
@@ -1376,10 +1376,67 @@ def structure_scan_candidate(candles, daily, price):
     return None
 
 
+def _settled_funding(symbol, bar_close_ms):
+    """마감시각 이전 마지막 정산 펀딩. 예정 요율(ticker)은 실시간이라 안 쓴다."""
+    pts = funding_history(symbol, bar_close_ms - DAY_MS, bar_close_ms)
+    pts = [x for x in pts if x["ts"] <= bar_close_ms]
+    return pts[-1]["rate"] if pts else 0.0
+
+
+def _oi_change_asof(symbol, bar_close_ms):
+    """백테스트와 동일: 마감시각 이전 일봉 OI 최근 두 점의 변화."""
+    pts = [x for x in oi_daily_history(symbol, bar_close_ms - 3 * DAY_MS, bar_close_ms)
+           if x["ts"] <= bar_close_ms]
+    if len(pts) >= 2:
+        cur, prev = pts[-1], pts[-2]
+        if prev["oi"] > 0 and cur["ts"] - prev["ts"] <= 36 * 3600_000:
+            return cur["oi"] / prev["oi"] - 1
+    return None
+
+
+_SCAN_SNAPSHOT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "scan_snapshot.json")
+
+
+def _load_scan_snapshot(bar_close_ms):
+    try:
+        with open(_SCAN_SNAPSHOT_FILE, encoding="utf-8") as f:
+            snap = json.load(f)
+        if snap.get("signalBarCloseMs") == bar_close_ms and not snap.get("failedCount"):
+            return snap
+    except Exception:
+        pass
+    return None
+
+
+def _save_scan_snapshot(result):
+    try:
+        tmp = _SCAN_SNAPSHOT_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False)
+        os.replace(tmp, _SCAN_SNAPSHOT_FILE)
+    except Exception:
+        pass
+
+
 def run_scan(on_progress):
+    # 같은 4시간 마감 구간에서는 첫 스캔 결과를 그대로 쓴다.
+    # 재스캔할 때마다 오늘의 1등이 바뀌는 일을 막기 위해서다.
+    bar_close_ms = (now_ms() // BAR_4H_MS) * BAR_4H_MS
+    snap = _load_scan_snapshot(bar_close_ms)
+    if snap is not None:
+        on_progress("마감봉 기준 고정 결과 표시 중…")
+        return snap
+    result = _run_scan_fresh(on_progress, bar_close_ms)
+    if not result.get("failedCount"):
+        _save_scan_snapshot(result)
+    return result
+
+
+def _run_scan_fresh(on_progress, bar_close_ms):
     universe = fetch_coin_universe(on_progress)
     candidates = universe["passed"]
-    btc_change = universe["btcChange24h"]
+    btc_change = None  # 마감봉으로 아래에서 계산 (실시간 등락률 금지)
 
     on_progress("BTC 시장 국면 판정 중… (4h·일봉 마감봉)")
     btc_regime = None
@@ -1392,9 +1449,11 @@ def run_scan(on_progress):
             f1 = ex.submit(klines, "BTCUSDT", "D", 500, DAY_MS)
             btc4h, btc1d = f4.result(), f1.result()
         last_close = btc4h[-1]["close"] if btc4h else 0
+        if len(btc4h) >= 7 and btc4h[-7]["close"]:
+            btc_change = last_close / btc4h[-7]["close"] - 1
         btc_regime = judge_btc_regime(
             btc4h[-160:], btc1d[-160:],
-            universe["btcPrice"] if universe["btcPrice"] is not None else last_close,
+            last_close,
             None if btc_change is None else round2(btc_change * 100),
         )
         if btc_regime is not None:
@@ -1414,11 +1473,11 @@ def run_scan(on_progress):
                 try:
                     with ThreadPoolExecutor(max_workers=4) as ex:
                         f_c4h = ex.submit(klines, t["symbol"], "240", 500, BAR_4H_MS)
-                        f_c1h = ex.submit(klines, t["symbol"], "60", 30, 3600_000)
                         f_c1d = ex.submit(klines, t["symbol"], "D", 500, DAY_MS)
-                        f_oi = ex.submit(oi_change_24h, t["symbol"])
-                        c4h, c1h, c1d, oi_chg = (f_c4h.result(), f_c1h.result(),
-                                                 f_c1d.result(), f_oi.result())
+                        f_oi = ex.submit(_oi_change_asof, t["symbol"], bar_close_ms)
+                        f_fund = ex.submit(_settled_funding, t["symbol"], bar_close_ms)
+                        c4h, c1d, oi_chg, funding = (f_c4h.result(), f_c1d.result(),
+                                                     f_oi.result(), f_fund.result())
                     # 4h는 미니 차트 EMA200 워밍업(200봉)+표시 80봉용으로
                     # 500봉까지 받되, 기존 추세·눌림목·구조전환은 예전과
                     # 같은 최근 220봉(c4h[-220:])만 써서 점수·신호 결과가
@@ -1428,19 +1487,25 @@ def run_scan(on_progress):
                     # 결과가 바뀌지 않게 한다. 일봉 차트도 전체 500봉으로
                     # EMA200까지 계산한다 (표시는 최근 60일).
                     c1d_recent = c1d[-160:]
-                    price = float(t["lastPrice"])
-                    d7 = c1d[-8] if len(c1d) >= 8 else None
-                    change7d = price / d7["close"] - 1 if d7 else None
+                    # 점수 입력은 전부 마지막 마감 4h봉 기준 (백테스트와 동일).
+                    # 실시간 현재가·24h등락·예정펀딩을 쓰면 같은 구간 안에서도
+                    # 점수와 오늘의 1등이 바뀐다 (2026-12-27 RIVER 사례).
+                    price = c4h[-1]["close"] if c4h else 0
+                    change24h = (price / c4h[-7]["close"] - 1
+                                 if len(c4h) >= 7 and c4h[-7]["close"] else 0)
+                    change7d = (price / c4h[-43]["close"] - 1
+                                if len(c4h) >= 43 and c4h[-43]["close"] else None)
+                    turnover_closed = sum(c["volume"] * c["close"] for c in c4h[-6:])
                     metrics = build_metrics({
                         "symbol": t["symbol"], "price": price,
-                        "change24h": float(t["price24hPcnt"]),
+                        "change24h": change24h,
                         "change7d": change7d,
-                        "turnover": cand["turnover"],
+                        "turnover": turnover_closed,
                         "spreadPct": cand["spreadPct"],
-                        "funding": float(t.get("fundingRate") or 0),
+                        "funding": funding,
                         "oiChg": oi_chg, "c4h": c4h[-220:],
                         "c1d": c1d_recent,
-                        "vwap": vwap_of(c1h[-24:], price),
+                        "vwap": vwap_of(c4h[-6:], price),
                         "btcChange24h": btc_change,
                     })
                     if metrics is None:
@@ -1451,7 +1516,7 @@ def run_scan(on_progress):
                             "structure": structure,
                             "chart": mini_chart_data(c4h),
                             "chart1d": mini_chart_data(c1d, bars=60, sig=5),
-                            "turnover": cand["turnover"]}
+                            "turnover": turnover_closed}
                 except Exception:
                     if attempt >= 1:
                         raise
@@ -1602,6 +1667,7 @@ def run_scan(on_progress):
 
     return {
         "asOf": iso_now(),
+        "signalBarCloseMs": bar_close_ms,
         "universeTotal": universe["coinTotal"],
         "universePassed": len(universe["passed"]),
         "scanned": len(rows),
@@ -4329,7 +4395,7 @@ function render(){
  <button class="btn-outline" onclick="document.getElementById('backtest').scrollIntoView({behavior:'smooth'})">백테스트 ↓</button>
  <button class="btn-outline" onclick="checkUpdate()">업데이트 확인</button>
  </div></div>
- <p class="small dim">${scanning?esc(progress||'스캔 중…'):scan?`마지막 스캔 ${new Date(scan.asOf).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} (${ageLabel}) · 열어둔 동안 15분마다 자동 갱신`:'아직 스캔 결과가 없습니다. "지금 스캔"을 누르면 이 PC에서 바이비트 공개 데이터로 바로 조회합니다.'}</p>
+ <p class="small dim">${scanning?esc(progress||'스캔 중…'):scan?`마지막 스캔 ${new Date(scan.asOf).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} (${ageLabel}) · 점수는 마감된 4시간봉 기준이라 다음 마감 전까지 1등이 안 바뀝니다`:'아직 스캔 결과가 없습니다. "지금 스캔"을 누르면 이 PC에서 바이비트 공개 데이터로 바로 조회합니다.'}</p>
  ${stale?`<p class="card small" style="color:var(--warn);font-weight:600">⚠ 스캔 결과가 ${ageLabel} 것으로 오래됐습니다. 진입가·손절가·익절가가 현재 시장과 다를 수 있으니 "지금 스캔"으로 갱신한 뒤 판단하세요.</p>`:''}
  ${scanError?`<div class="card"><p class="small" style="color:var(--short);font-weight:600;margin:0">스캔 실패</p><p class="small">${esc(scanError.message)}</p><p class="num xs dim">${esc(scanError.detail||'')}</p>${scan?'<p class="xs dim">아래는 마지막 성공 스캔 결과입니다.</p>':''}</div>`:''}
  ${scan?btcBannerHtml():''}
