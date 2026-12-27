@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.24.28",
+  "version": "2026.12.24.29",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/scanner.py",
-  "sha256": "7f9fd4cb887fa8a2cf506c8f50ddcfe021a99ea7a063a96556d828731db07ce2",
-  "notes": "마감봉 기준 고정 - 같은 구간 1등 안 바뀜"
+  "sha256": "7321251ee6ce3b5d0d6e4152f6157138fcb2110d0bfc70a6e525d606c7a301f1",
+  "notes": "스캔은 누를 때마다 새로 조회, 점수는 마감봉 기준, 현재가는 참고만"
 }
