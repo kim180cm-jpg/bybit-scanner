@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.24.30",
+  "version": "2026.12.24.31",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/scanner.py",
-  "sha256": "4563795adf009ff1392d705c5d7bec415e96c6e92a8759d95607cbd46bb610aa",
-  "notes": "현재가 과열·이탈 경고 추가 (마감 종가에서 0.5xATR 이상 벗어나면 경고, 오늘의 1등 보류)"
+  "sha256": "e3ebb022b5ea79a169bf0a2659bf4cd23c2a490c83f7338e65e0e64dd4d1d67d",
+  "notes": "캔들 패턴 배지 추가 (추세·눌림·돌파 카드 패턴 겹침 아이콘 배지, 반대 패턴 참고 경고, 오늘의 1등 동률 시 패턴 겹침 우선, 점수·금색 60-69 무변경)"
 }
