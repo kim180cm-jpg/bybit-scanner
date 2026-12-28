@@ -47,7 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #     강조 표시. BTC·도미넌스·토탈 시총·거래량·알트 상승 비율·공포탐욕·
 #     변동성 종합, 못 가져온 항목은 빼고 표시. 표시 전용(점수 무변경)
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.33"
+SCANNER_VERSION = "2026.12.24.34"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -719,12 +719,33 @@ def live_move_atr(direction, closed_price, live_price, atr_val):
     return direction * (live_price - closed_price) / atr_val
 
 
-def live_candidate_ok(score, trigger_kind, alignment, move_atr):
-    """실시간 후보 조건: 60–69점 · BTC 역행 아님 · 돌파 아님 · 과열 아님."""
+LIVE_EMA20_MAX_ATR = 1.5  # 실시간 후보 EMA20 거리 상한 (방향 쪽, ATR 단위)
+
+
+def live_ema20_dist_atr(direction, ema20, live_price, atr_val):
+    """현재가가 마감 EMA20에서 신호 방향 쪽으로 벌어진 거리 (ATR 단위).
+
+    롱은 EMA20 위로, 숏은 EMA20 아래로 벌어질수록 양수가 커진다.
+    이미 너무 올라간 롱·너무 내려간 숏(추격 자리)을 거르는 값이다.
+    """
+    if not atr_val or atr_val <= 0 or not ema20 or not live_price:
+        return None
+    return direction * (live_price - ema20) / atr_val
+
+
+def live_candidate_ok(score, trigger_kind, alignment, move_atr, ema20_dist_atr=None):
+    """실시간 후보 조건: 60–69점 · BTC 역행 아님 · 돌파 아님 · 과열 아님.
+
+    과열은 두 가지다: ① 마감 종가에서 방향 쪽 0.5×ATR 이상 더 감
+    ② 현재가가 EMA20에서 방향 쪽 1.5×ATR 이상 벌어짐(이미 너무
+    올라간 롱·너무 내려간 숏). 둘 중 하나라도 걸리면 후보에서 뺀다.
+    """
     return (60 <= score < 70
             and alignment in ("aligned", "sideways")
             and trigger_kind != "돌파"
-            and move_atr is not None and move_atr < 0.5)
+            and move_atr is not None and move_atr < 0.5
+            and ema20_dist_atr is not None
+            and ema20_dist_atr < LIVE_EMA20_MAX_ATR)
 
 
 def live_both_valid(gold, live_candidate, move_atr):
@@ -1980,12 +2001,17 @@ def _run_scan_fresh(on_progress, bar_close_ms):
                 move = live_move_atr(direction, m["price"],
                                      live_by_symbol.get(m["symbol"]),
                                      m["atrVal"])
+                ema_dist = live_ema20_dist_atr(
+                    direction, m["ema20"],
+                    live_by_symbol.get(m["symbol"]), m["atrVal"])
                 live[dir_name] = {
                     "score": live_side["score"],
                     "triggerKind": live_side["triggerKind"],
+                    "ema20DistAtr": (round2(ema_dist)
+                                      if ema_dist is not None else None),
                     "candidate": live_candidate_ok(
                         live_side["score"], live_side["triggerKind"],
-                        alignment, move),
+                        alignment, move, ema_dist),
                 }
         rows.append({
             "symbol": m["symbol"],
@@ -3705,7 +3731,9 @@ function liveCardStyle(item,padZero){const kind=liveState(item).kind;const pad=p
  if(kind==='live')return `${pad}border:2px solid var(--teal);background:color-mix(in srgb,var(--teal) 9%,var(--surface))`;
  if(kind==='gold')return `${pad}border:2px solid var(--gold-strong);background:color-mix(in srgb,var(--gold-strong) 9%,var(--surface))`;
  return null}
-function liveNoteHtml(item){const st=liveState(item);
+const liveEmaOverheat=(row,dir)=>{const l=liveSideOf(row,dir);return !!(l&&l.score>=60&&l.score<70&&l.ema20DistAtr!=null&&l.ema20DistAtr>=1.5)};
+function liveOverheatHtml(item){const{row,dir}=item;if(!liveEmaOverheat(row,dir))return'';const l=liveSideOf(row,dir);const moved=dir==='long'?'이미 너무 올라간 롱':'이미 너무 내려간 숏';return `<p class="xs" style="margin:6px 0 0;border-radius:6px;padding:6px 8px;font-weight:800;color:#fff;background:#c2410c">⚠ 실시간 과열 보류 — EMA20에서 방향 쪽 ${l.ema20DistAtr.toFixed(2)}×ATR 벌어짐 (기준 1.5×ATR). ${moved}이라 실시간 점수 ${l.score.toFixed(1)}/85점이어도 추격 주의, 실시간 후보에서 제외했습니다.</p>`}
+function liveNoteHtml(item){const st=liveState(item);const over=liveOverheatHtml(item);if(over)return over;
  if(st.kind==='both')return `<p class="xs" style="margin:6px 0 0;border-radius:6px;padding:6px 8px;font-weight:700;color:var(--text);background:linear-gradient(90deg,color-mix(in srgb,var(--gold-strong) 18%,transparent),color-mix(in srgb,var(--teal) 18%,transparent))">마감 금색 자리와 실시간 점수 ${st.live.score.toFixed(1)}/85점이 같은 방향이고 과열·이탈 경고도 없어 좋은 자리가 아직 유효합니다.</p>`;
  if(st.kind==='live')return `<p class="xs" style="margin:6px 0 0;border-radius:6px;padding:6px 8px;font-weight:600;color:var(--text);background:color-mix(in srgb,var(--teal) 14%,transparent)">◆ 실시간 자리 — 지금 가격으로 봉이 마감하면 ${st.live.score.toFixed(1)}/85점입니다. 지금 가격 기준이라 봉 마감 전에 사라질 수 있고, 마감봉 금색이 1순위입니다.</p>`;
  return''}
@@ -3897,7 +3925,7 @@ function restAnalysisLines(item){const{row,side,dir}=item;const dirKo=dir==='lon
  if(warn)cautions.push(esc(warn.label));
  if(side.penalty>3)cautions.push(`과열 감점 −${Math.round(side.penalty)}점 (펀딩·OI 등)`);
  const live=liveSideOf(row,dir);
- if(live&&live.score>=60&&!live.candidate)cautions.push(`실시간 점수는 ${live.score.toFixed(1)}/85점이지만 후보 조건(역행·돌파·과열 중 하나)에 걸림`);
+ if(live&&live.score>=60&&!live.candidate)cautions.push(liveEmaOverheat(row,dir)?`실시간 과열 보류 — EMA20에서 방향 쪽 ${live.ema20DistAtr.toFixed(2)}×ATR 벌어져(기준 1.5×ATR) ${dir==='long'?'이미 너무 올라간 롱':'이미 너무 내려간 숏'}이라 실시간 후보에서 제외`:`실시간 점수는 ${live.score.toFixed(1)}/85점이지만 후보 조건(역행·돌파·과열 중 하나)에 걸림`);
  lines.push(`주의: ${cautions.length?cautions.join(' · '):'뚜렷한 경고는 없지만 아직 좋은 자리 조건(마감 금색·실시간 후보)에는 못 미칩니다'} — 후보 설명일 뿐 추천이 아닙니다.`);
  return lines}
 function compactRow(item,rank){const{row,side,dir}=item;const dirColor=dir==='long'?'var(--long)':'var(--short)';
@@ -4086,7 +4114,7 @@ function guideHtml(){return `<details class="guide"><summary>매매법과 종목
 <ul>
 <li><b style="color:var(--text)">점수 구간과 색깔</b> — ${hl('var(--gold)','★ 금색 진입 후보')}는 60–69점이면서 BTC 역행이 아니고 돌파 트리거가 아닌 종목입니다. 60점대라도 역행·돌파면 연한 금색에 이유가 붙고, ${hl('#e07b00','70점 이상은 과확장 주의')}(주황), ${hl('var(--dim)','50–59점은 관찰')}(회색)입니다. 점수가 높다고 무조건 좋은 게 아닙니다.</li>
 <li><b style="color:var(--text)">일봉 흐름 한 줄</b> — 모든 카드에 일봉 EMA20/50 배열과 마감 종가 위치, 기울기를 쉬운 말로 보여줍니다. ${hl('var(--long)','4시간봉과 같은 방향이면 우호적')}, ${hl('var(--short)','반대면 빨간 경고')}로 반등·휩쏘 가능성을 알립니다. 점수에는 반영하지 않는 표시입니다.</li>
-<li><b style="color:var(--text)">실시간 자리 (청록 ◆)</b> — 지금 가격으로 봉이 마감한다고 가정해 같은 방식으로 다시 계산한 점수가 60–69점이고, BTC 역행이 아니고, 돌파 트리거가 아니고, 현재가가 마감 종가에서 방향 쪽 0.5×ATR 이상 과열되지 않았으면 ${hl('var(--teal)','◆ 실시간 후보')}입니다. 마감 점수가 낮아 카드 방향이 반대였던 종목도 실시간 방향 카드로 보여줍니다. 반대로 마감 금색 방향과 실시간 후보 방향이 반대면 금색 카드를 유지하고 작은 청록 배지로 반대 방향 실시간 점수만 알립니다.</li>
+<li><b style="color:var(--text)">실시간 자리 (청록 ◆)</b> — 지금 가격으로 봉이 마감한다고 가정해 같은 방식으로 다시 계산한 점수가 60–69점이고, BTC 역행이 아니고, 돌파 트리거가 아니고, 현재가가 마감 종가에서 방향 쪽 0.5×ATR 이상 과열되지 않고, EMA20에서도 방향 쪽 1.5×ATR 이상 벌어지지 않았으면(너무 올라간 롱·너무 내려간 숏은 실시간 과열 보류로 제외) ${hl('var(--teal)','◆ 실시간 후보')}입니다. 마감 점수가 낮아 카드 방향이 반대였던 종목도 실시간 방향 카드로 보여줍니다. 반대로 마감 금색 방향과 실시간 후보 방향이 반대면 금색 카드를 유지하고 작은 청록 배지로 반대 방향 실시간 점수만 알립니다.</li>
 <li><b style="color:var(--text)">좋은 자리만 먼저 보기</b> — 기본 화면에는 진입자리 좋은 종목(${hl('var(--gold)','마감 금색')} · ${hl('var(--teal)','◆ 실시간')} · 둘 다 유효)만 전체 카드로 바로 뜨고, 나머지(60점대 주의·관찰·약함 등)는 "나머지 후보 N개" 한 묶음으로 접혀 있습니다. 묶음을 펼치면 종목명과 왜 후보인지 분석글 미리보기(한두 줄)가 보이고, 각 종목을 펼치면 전체 분석글과 미니차트(일봉 60일 + 4시간봉 80봉)가 접히지 않고 바로 나옵니다. 좋은 종목이 없으면 "지금 진입자리 좋은 종목 없음"이라고 표시합니다. 검색·필터·관심종목을 쓸 때는 해당 결과가 기존처럼 전체 카드로 보입니다. 순위와 정렬은 그대로입니다.</li>
 <li><b style="color:var(--text)">왜 후보인가</b> — ★ 금색 카드에는 큰 흐름·점수 강점·자리·손절폭·주의점을 3~4줄로 자동 정리해 보여줍니다. 후보 설명일 뿐 추천이 아닙니다.</li>
 <li><b style="color:var(--text)">오늘의 1등 종목 판정</b> — BTC 배너 바로 아래 카드입니다. 금색 ★ 후보 중 아래 6체크 통과 수가 가장 많은 1개를 골라(통과 수가 같으면 패턴 겹침 있는 쪽, 그다음 점수·일봉 흐름 일치·BTC 방향을 종합한 선정 점수, 그래도 같으면 거래대금 순), ① BTC 방향 일치(순행/횡보 통과, 역행 실패) ② 일봉 흐름 일치 ③ 60–69점 ④ 손절폭 0.5~2.5×ATR + 2R 공간 ⑤ 펀딩 연환산 10% 이하 ⑥ EMA20 거리 2.5×ATR 이하, 6개 규칙 숫자로만 판정합니다. 전부 통과하면 진입 판정과 진입가·손절가·1R/2R·계산기 수량이 나오고, 하나라도 실패하면 보류와 실패 이유가 나옵니다. 6체크 통과해도 현재가가 마감 종가에서 0.5×ATR 이상 벗어나면 과열·이탈로 보류합니다. 금색 후보가 없으면 "오늘은 후보 없음, 쉬세요"가 결론입니다. 선정 점수와 판정은 확률·추천 단정이 아닙니다.</li>
@@ -5124,7 +5152,7 @@ function render(){
 
  <section style="margin-top:12px;${scanTab!=='trend'?'display:none':''}">
  ${!scan?`<div class="card" style="padding:24px;text-align:center"><p style="font-weight:600">아직 스캔 결과가 없습니다</p><p class="small dim" style="line-height:1.6">${scanning?'이 PC에서 바이비트 공개 데이터로 전 종목을 스캔하고 있어요. 보통 10~30초 걸립니다.':'위 "지금 스캔" 버튼을 눌러 첫 스캔을 실행하세요. 파이썬이 이 PC에서 바이비트에 직접 접속해 조회합니다. 첫 스캔 이후에는 열어둔 동안 15분마다 자동 갱신됩니다.'}</p></div>`:''}
- ${scan&&items.length===0?`<p class="card small dim" style="padding:24px;text-align:center">${liveOnly?'지금 ◆ 실시간 자리 후보가 없습니다. 지금 가격으로 봉이 마감해도 60–69점·역행 아님·돌파 아님·과열 아님 조건을 모두 만족하는 종목이 없다는 뜻이니, 무리해서 들어가지 말고 기다리세요.':goldOnly?'지금 ★ 금색 진입 후보가 없습니다. 60점대·역행 아님·돌파 아님 조건을 모두 만족하는 종목이 없다는 뜻이니, 무리해서 들어가지 말고 기다리세요.':marketFilter==='onlyAgainst'?'지금 조건에서 BTC 시장 역행 신호가 없습니다.':marketFilter==='hideAgainst'?'시장 역행을 숨기면 조건에 맞는 종목이 없습니다. BTC 시장 필터를 전체 표시로 바꿔보세요.':dirFilter==='watch'?'관심종목이 없습니다. 종목 행의 별을 눌러 추가하세요.':'조건에 맞는 종목이 없습니다. 최소 점수를 낮춰보세요.'}</p>`:''}
+ ${scan&&items.length===0?`<p class="card small dim" style="padding:24px;text-align:center">${liveOnly?'지금 ◆ 실시간 자리 후보가 없습니다. 지금 가격으로 봉이 마감해도 60–69점·역행 아님·돌파 아님·과열 아님(EMA20 거리 1.5×ATR 미만 포함) 조건을 모두 만족하는 종목이 없다는 뜻이니, 무리해서 들어가지 말고 기다리세요.':goldOnly?'지금 ★ 금색 진입 후보가 없습니다. 60점대·역행 아님·돌파 아님 조건을 모두 만족하는 종목이 없다는 뜻이니, 무리해서 들어가지 말고 기다리세요.':marketFilter==='onlyAgainst'?'지금 조건에서 BTC 시장 역행 신호가 없습니다.':marketFilter==='hideAgainst'?'시장 역행을 숨기면 조건에 맞는 종목이 없습니다. BTC 시장 필터를 전체 표시로 바꿔보세요.':dirFilter==='watch'?'관심종목이 없습니다. 종목 행의 별을 눌러 추가하세요.':'조건에 맞는 종목이 없습니다. 최소 점수를 낮춰보세요.'}</p>`:''}
  ${itemsListHtml(items)}
  ${scan?'<p class="xs dim" style="line-height:1.6;margin-top:12px">점수는 확률이 아니라 검토 우선순위입니다 (추세 만점 85, 가중치는 검증 대상 가설). 매매 계획의 손절가는 구조 스윙 또는 2×ATR 무효화 가격입니다. 진입 전 현재가·차트·호가·펀딩 정산 시각을 직접 확인하세요.</p>':''}
  </section>
