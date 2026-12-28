@@ -155,7 +155,8 @@ check("7d. 패턴 탐지 자가점검 (합성 캔들 핀바/음봉장악형/흑�
 # 8) 실시간 자리 후보 (청록 ◆ 실시간 / 금색 4시간봉 / 둘 다 유효)
 check("8a. 실시간 배지·이중 테두리·필터·가이드 범례",
       all(x in SRC for x in (
-          "live_temp_candle", "live_candidate_ok", "live_both_valid",
+          "live_temp_candle", "live_candidate_ok",
+          "const both=gold&&liveCand&&!warn;",
           "live_ema20_dist_atr", "실시간 과열 보류", "EMA20에서 방향 쪽",
           "◆ 실시간", "좋은 자리 아직 유효", "4시간봉</span>",
           "outline:2px solid var(--teal)",
@@ -245,12 +246,7 @@ try:
         and _temp["high"] == max(_closed_price, _live_price)
         and _temp["low"] == min(_closed_price, _live_price)
         and _temp["volume"] == _bars[-1]["volume"]
-        and not _over_cand and _ema_edge_ok
-        and _sc.live_both_valid(True, True, 0.4)
-        and not _sc.live_both_valid(True, True, 0.5)
-        and not _sc.live_both_valid(True, True, -0.5)
-        and not _sc.live_both_valid(True, False, 0.0)
-        and not _sc.live_both_valid(False, True, 0.0))
+        and not _over_cand and _ema_edge_ok)
     _live_detail = (f"마감 {_closed['score']}점 → 실시간 {_live['score']}점 "
                     f"({_live['triggerKind']}) 후보={_cand} "
                     f"과열후보={_over_cand} 이동={_move:.2f}×ATR")
@@ -258,7 +254,7 @@ except Exception as exc:
     _live_ok = False
     _live_detail = f"실시간 자가점검 예외: {exc}"
 check("8d. 실시간 계산 자가점검 (마감 50점대→실시간 60점대 후보, "
-      "과열 제외, 둘 다 유효 판정)", _live_ok, _live_detail)
+      "과열 제외)", _live_ok, _live_detail)
 print(f"   실시간 자가점검 수치: {_live_detail}")
 
 # 9) 시장 종합 분석 (맨 위, 표시 전용, 실패 항목만 제외)
@@ -372,7 +368,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499"))
-      and 'SCANNER_VERSION = "2026.12.24.41"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.42"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -564,7 +560,6 @@ print(f"   화살표 눌림 재진입 자가점검 수치: {_pb_detail}")
 # 13) 화살표 눌림 재진입 롱만 실전 후보 (2026-12-28 검증 통과)
 check("13a. 화살표 눌림 롱만 배지·탭·좋은 종목 그룹·가이드·기록",
       all(x in SRC for x in (
-          "def arrow_pullback_live_candidate(candles):",
           "ARROW_PULLBACK_LIVE_BARS = 560",
           "breakout_pullback_live_candidates(c4h_all, 200)",
           '"arrowPullbackRows": arrow_pullback_rows',
@@ -609,11 +604,14 @@ try:
                for o, h, l, c in _specs]
     _wide = [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
              (101, 101.1, 98.5, 100.6), (100.6, 101.6, 100.5, 101.5)]
-    _live_long = _live_sc.arrow_pullback_live_candidate(_live_bars(_specs))
-    _live_short = _live_sc.arrow_pullback_live_candidate(_live_bars(_mirror))
-    _live_old = _live_sc.arrow_pullback_live_candidate(
-        _live_bars(_specs + [(101.5, 101.7, 101.3, 101.5)] * 3))
-    _live_wide = _live_sc.arrow_pullback_live_candidate(_live_bars(_wide))
+    def _live1(specs):
+        _found = _live_sc.breakout_pullback_live_candidates(
+            _live_bars(specs), 200)
+        return _found[0] if _found else None
+    _live_long = _live1(_specs)
+    _live_short = _live1(_mirror)
+    _live_old = _live1(_specs + [(101.5, 101.7, 101.3, 101.5)] * 3)
+    _live_wide = _live1(_wide)
     _norm_long = _live_sc._paper_normalize_import({
         "symbol": "TESTUSDT", "dir": "long", "mode": "arrow_pullback",
         "entryTime": 1000, "entry": 100, "stop": 95,
@@ -858,8 +856,13 @@ try:
             and "FFFUSDT" not in _symbols
             and {"AAAUSDT", "BBBUSDT", "EEEUSDT", "GGGUSDT",
                  "HHHUSDT"} <= _symbols
-            and any(c["label"] == "눌림목 (기존 기록)"
-                    for c in _report["compare"])
+            and not any(c["label"] == "눌림목 (기존 기록)"
+                        for c in _report["compare"])
+            and not any(b["label"] == "눌림목 (기존 기록)"
+                        for b in _report["byMode"])
+            and _report["byPullbackGrade"] == []
+            and any(b["label"] == "구조전환 (기존 기록)"
+                    for b in _report["byMode"])
             and any(c["label"] == "구조전환 (기존 기록)"
                     and c["trades"] == 1 for c in _report["compare"])
             and any(c["label"] == "60선돌파후 눌림"
@@ -921,6 +924,86 @@ check("16c. 표 가로 스크롤 상자 + 차트 반응형 (넘침 금지)",
       and "chart-labels" in SRC,
       "모든 표가 .table-wrap(overflow-x:auto) 안에 있고, 미니차트/BTC "
       "차트 SVG가 너비 100% 반응형이어야 함")
+
+
+# 17) 화면·코드 정리 v42 (점수·판정 규칙 무변경)
+_guide17 = segment("function guideHtml()")
+check("17a. 정리 항목 (죽은 함수·1위 중복 카드·역행만 보기 없음, "
+      "리스크 5/10%·등급표 실전만·가이드 기록 한곳)",
+      all(x not in SRC for x in (
+          "def oi_change_24h(", "def live_both_valid(",
+          "def arrow_pullback_live_candidate(", "const refLabel=",
+          "롱·숏 1위 카드 (참고)", "const topCard=", "longTop",
+          "onlyAgainst", "역행만 보기", "[0.5,1,2].map",
+          "['추세 눌림목·구조전환'", "['레인지 / 경계 페이드'",
+          "['ICT / SMC", "['Elliott", "['그리드", "['뉴스 / 상장 펌프'",
+          "['변동성 돌파'", "['RSI·BB", "['베이시스", "['오더플로우",
+          "['롱/숏 비율", "['통계적 차익", "['Wyckoff'"))
+      and all(x in SRC for x in (
+          "[5,10].map", "['hideAgainst','역행 숨기기']", "marketFilter==='hideAgainst'",
+          "['추세추종 / EMA 정렬'", "['돌파 눌림 (200/60/20선)'",
+          "['VWAP 위치'", "['펀딩 / OI 과열'",
+          "paper.byPullbackGrade.length",
+          "paper.byStructureKind.length",
+          "paper.byStructureCheck.length"))
+      and _guide17.count("기존 가상 기록은 지우지 않고") == 1,
+      "죽은 함수 4개·롱숏 1위 중복 카드·역행만 보기 필터·등급표 "
+      "제외/실패 항목이 없고, 리스크 빠른 버튼 5%/10%, 역행 숨기기, "
+      "등급표 실전 항목, 가이드 삭제 기록 문장 한곳만 있어야 함")
+
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _clean_sc
+
+    def _closed(mode, **kw):
+        t = {"symbol": "AAAUSDT", "base": "AAA", "mode": mode,
+             "dir": "long", "score": 65, "trigger": "테스트",
+             "grade": None, "kind": None, "kindLabel": None,
+             "checkScore": None, "btcAlign": "순행",
+             "entryTime": 1000, "exitTime": 2000, "entry": 100,
+             "exitPrice": 105, "reason": "2R 익절", "tp1Hit": True,
+             "netR": 1.0, "status": "closed", "exitMode": "half1r"}
+        t.update(kw)
+        return t
+
+    _empty_old = _clean_sc._paper_report(
+        {"trades": [_closed("trend")]})
+    _old_labels = ("박스 돌파 (기존 기록)", "EMA200 눌림 (기존 기록)",
+                   "눌림목 (기존 기록)", "구조전환 (기존 기록)",
+                   "스테이지6 (기존 기록)")
+    _hide_ok = (
+        not any(c["label"] in _old_labels for c in _empty_old["compare"])
+        and not any(b["label"] in _old_labels
+                    for b in _empty_old["byMode"])
+        and _empty_old["byPullbackGrade"] == []
+        and _empty_old["byStructureKind"] == []
+        and _empty_old["byStructureCheck"] == []
+        and any(b["label"] == "추세" for b in _empty_old["byMode"]))
+    _with_old = _clean_sc._paper_report({"trades": [
+        _closed("trend"),
+        _closed("pullback", grade="A"),
+        _closed("structure", kind="continuation",
+                kindLabel="추세 이어짐", checkScore=4),
+        _closed("box"), _closed("ema200"), _closed("stage6")]})
+    _show_ok = (
+        all(any(c["label"] == lab for c in _with_old["compare"])
+            for lab in _old_labels)
+        and all(any(b["label"] == lab for b in _with_old["byMode"])
+                for lab in _old_labels)
+        and [b["label"] for b in _with_old["byPullbackGrade"]]
+        == ["눌림목 A등급"]
+        and len(_with_old["byStructureKind"]) == 1
+        and [b["label"] for b in _with_old["byStructureCheck"]]
+        == ["체크 4점 (강함)"])
+    _clean_ok = _hide_ok and _show_ok
+    _clean_detail = (f"0건 숨김={_hide_ok} 기록있음 표시={_show_ok} "
+                     f"compare={[c['label'] for c in _with_old['compare']]}")
+except Exception as exc:
+    _clean_ok = False
+    _clean_detail = f"정리 자가점검 예외: {exc}"
+check("17b. 성적표 옛 모드 자가점검 (종료 0건이면 행·표 숨김, "
+      "기록 있으면 기존대로 표시)", _clean_ok, _clean_detail)
+print(f"   정리 자가점검 수치: {_clean_detail}")
 
 
 failed = 0
