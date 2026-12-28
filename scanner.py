@@ -43,8 +43,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #  8) 실시간 자리 후보 (청록 ◆ 실시간 / 금색 4시간봉 / 둘 다 유효 이중
 #     테두리, 실시간 필터, 기본 목록은 좋은 자리만 전체 카드 + 나머지는
 #     분석글 미리보기 묶음·펼치면 전체 분석글+미니차트, 마감 무변경)
+#  9) 시장 종합 분석: BTC 배너보다 먼저 맨 위에 오늘 흐름(롱/숏/쉬는 날)
+#     강조 표시. BTC·도미넌스·토탈 시총·거래량·알트 상승 비율·공포탐욕·
+#     변동성 종합, 못 가져온 항목은 빼고 표시. 표시 전용(점수 무변경)
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.32"
+SCANNER_VERSION = "2026.12.24.33"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -1569,6 +1572,224 @@ def _oi_change_asof(symbol, bar_close_ms):
     return None
 
 
+# ---------- 시장 종합 분석 (표시 전용, 점수·1등 선정 무변경) ----------
+# BTC 방향·도미넌스·토탈 시총·거래량·알트 상승 비율·공포탐욕·변동성을
+# 종합해 맨 위에 오늘 흐름(롱/숏/쉬는 날)을 강조 표시한다. 외부 데이터
+# (CoinGecko global, Alternative.me 공포탐욕)를 못 가져오면 그 항목만
+# 빼고 표시하며, 스캔 자체는 실패시키지 않는다. 공포탐욕·도미넌스는
+# 검증된 진입 규칙이 아니라 시장 분위기 참고 표시다.
+
+def _fetch_json_url(url, timeout=8):
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (bybit-scanner-python)",
+                 "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return json.loads(res.read().decode("utf-8", "replace"))
+
+
+def fetch_market_external():
+    """CoinGecko global + 공포탐욕. 실패한 쪽은 None (항목만 빠짐)."""
+    out = {"global": None, "fearGreed": None}
+
+    def _global():
+        try:
+            data = _fetch_json_url("https://api.coingecko.com/api/v3/global")
+            d = data.get("data") or {}
+            total_cap = (d.get("total_market_cap") or {}).get("usd")
+            total_vol = (d.get("total_volume") or {}).get("usd")
+            dom = (d.get("market_cap_percentage") or {}).get("btc")
+            change = d.get("market_cap_change_percentage_24h_usd")
+            if total_cap is None and dom is None:
+                return None
+            return {
+                "totalMarketCapUsd": float(total_cap) if total_cap else None,
+                "totalVolumeUsd": float(total_vol) if total_vol else None,
+                "dominancePct": float(dom) if dom is not None else None,
+                "totalChange24h": float(change) if change is not None else None,
+            }
+        except Exception:
+            return None
+
+    def _fng():
+        try:
+            data = _fetch_json_url("https://api.alternative.me/fng/?limit=1")
+            rows = data.get("data") or []
+            if not rows:
+                return None
+            return {"value": int(float(rows[0]["value"])),
+                    "classification": rows[0].get("value_classification") or ""}
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_g = ex.submit(_global)
+        f_f = ex.submit(_fng)
+        out["global"] = f_g.result()
+        out["fearGreed"] = f_f.result()
+    return out
+
+
+def _fear_greed_label(value):
+    if value <= 24:
+        return "극단적 공포"
+    if value <= 44:
+        return "공포"
+    if value <= 55:
+        return "중립"
+    if value <= 74:
+        return "탐욕"
+    return "극단적 탐욕"
+
+
+def build_market_summary(rows, btc_regime, btc_change_pct, external):
+    """rows/btc는 스캔 결과, external은 fetch_market_external() 결과.
+
+    방향 점수 규칙은 폰 Space와 동일하게 맞춘다 (표시 전용).
+    """
+    external = external or {}
+    glob = external.get("global") or {}
+    fng = external.get("fearGreed") or {}
+
+    alt_rows = [r for r in rows if r.get("symbol") != "BTCUSDT"]
+    alt_up_ratio = None
+    if alt_rows:
+        up = sum(1 for r in alt_rows if (r.get("change24h") or 0) > 0)
+        alt_up_ratio = round1(up / len(alt_rows) * 100)
+    atrs = sorted(r["atrPct"] for r in rows if r.get("atrPct") is not None)
+    median_atr = None
+    if atrs:
+        mid = len(atrs) // 2
+        median_atr = round2(atrs[mid] if len(atrs) % 2
+                             else (atrs[mid - 1] + atrs[mid]) / 2)
+    if median_atr is None:
+        vol_label = None
+    elif median_atr < 1.2:
+        vol_label = "낮음"
+    elif median_atr < 2.2:
+        vol_label = "보통"
+    elif median_atr < 3.5:
+        vol_label = "높음"
+    else:
+        vol_label = "매우 높음"
+
+    dominance = glob.get("dominancePct")
+    total_change = glob.get("totalChange24h")
+    dominance_delta = None
+    if (dominance is not None and total_change is not None
+            and btc_change_pct is not None and (1 + btc_change_pct / 100) > 0):
+        prior = dominance * (1 + total_change / 100) / (1 + btc_change_pct / 100)
+        dominance_delta = round2(dominance - prior)
+
+    total_volume = glob.get("totalVolumeUsd")
+    volume_source = "global" if total_volume else None
+    if not total_volume and rows:
+        total_volume = sum(r.get("turnover24h") or 0 for r in rows) or None
+        volume_source = "scan" if total_volume else None
+
+    score = 0.0
+    kind = (btc_regime or {}).get("kind")
+    if kind == "up":
+        score += 2
+    elif kind == "down":
+        score -= 2
+    if btc_change_pct is not None:
+        if btc_change_pct > 1:
+            score += 1
+        elif btc_change_pct < -1:
+            score -= 1
+    if total_change is not None:
+        if total_change > 0.3:
+            score += 1
+        elif total_change < -0.3:
+            score -= 1
+    if alt_up_ratio is not None:
+        if alt_up_ratio >= 60:
+            score += 2
+        elif alt_up_ratio >= 55:
+            score += 1
+        elif alt_up_ratio <= 40:
+            score -= 2
+        elif alt_up_ratio <= 45:
+            score -= 1
+    fg_value = fng.get("value")
+    if fg_value is not None:
+        if 55 <= fg_value <= 74:
+            score += 0.5
+        elif 26 <= fg_value <= 44:
+            score -= 0.5
+    if dominance_delta is not None and total_change is not None:
+        if dominance_delta <= -0.2 and total_change > 0:
+            score += 1  # 토탈 상승 + 도미넌스 하락 = 알트로 돈 유입
+        elif dominance_delta >= 0.2 and total_change < 0:
+            score -= 1  # 토탈 하락 + 도미넌스 상승 = 위험회피
+
+    if score >= 3:
+        direction, dir_label = "long", "롱 우세"
+    elif score >= 1.5:
+        direction, dir_label = "weakLong", "약한 롱 우세"
+    elif score <= -3:
+        direction, dir_label = "short", "숏 우세"
+    elif score <= -1.5:
+        direction, dir_label = "weakShort", "약한 숏 우세"
+    else:
+        direction, dir_label = "mixed", "방향 혼조"
+
+    extreme_sentiment = fg_value is not None and (fg_value <= 20 or fg_value >= 80)
+    rest = (vol_label == "매우 높음"
+            or (vol_label == "높음" and extreme_sentiment)
+            or direction == "mixed")
+    if rest:
+        verdict = "rest"
+        headline = "오늘 시장: 쉬는 날"
+        if vol_label == "매우 높음":
+            reason = "변동성이 매우 커서"
+        elif vol_label == "높음" and extreme_sentiment:
+            reason = "변동성이 크고 심리도 극단이라"
+        else:
+            reason = "방향이 한쪽으로 모이지 않아"
+        conclusion = (f"결론: {reason} 오늘은 무리하지 말고 쉬는 쪽이 좋아요."
+                      + (f" 방향만 보면 {dir_label} 쪽이에요."
+                         if direction != "mixed" else ""))
+    elif direction in ("long", "weakLong"):
+        verdict = "long"
+        headline = f"오늘 시장: {dir_label}"
+        conclusion = "결론: 알트 롱 후보 위주로 보세요. 무리한 추격은 주의하세요."
+    else:
+        verdict = "short"
+        headline = f"오늘 시장: {dir_label}"
+        conclusion = "결론: 알트 숏 후보 위주로 보세요. 반등 추격은 주의하세요."
+
+    sources = ["바이비트 스캔"]
+    if glob:
+        sources.append("CoinGecko")
+    if fng:
+        sources.append("Alternative.me")
+    return {
+        "verdict": verdict,
+        "direction": direction,
+        "headline": headline,
+        "conclusion": conclusion,
+        "score": round1(score),
+        "btcKind": kind,
+        "btcChange24h": btc_change_pct,
+        "dominancePct": round2(dominance) if dominance is not None else None,
+        "dominanceDeltaPp": dominance_delta,
+        "totalMarketCapUsd": glob.get("totalMarketCapUsd"),
+        "totalChange24h": round2(total_change) if total_change is not None else None,
+        "totalVolumeUsd": total_volume,
+        "volumeSource": volume_source,
+        "altUpRatio": alt_up_ratio,
+        "altCount": len(alt_rows),
+        "fearGreed": fg_value,
+        "fearGreedLabel": _fear_greed_label(fg_value) if fg_value is not None else None,
+        "volatilityLabel": vol_label,
+        "medianAtrPct": median_atr,
+        "sources": sources,
+    }
+
+
 def run_scan(on_progress):
     # 스캔 버튼을 누를 때마다 매번 새로 조회한다 (같은 4시간 마감 구간이어도
     # 저장해 둔 옛 결과를 돌려주지 않는다). 다만 점수·신호·순위·오늘의 1등
@@ -1579,6 +1800,10 @@ def run_scan(on_progress):
 
 
 def _run_scan_fresh(on_progress, bar_close_ms):
+    # 시장 종합 분석용 외부 데이터는 스캔과 병렬로 받는다 (실패해도
+    # 그 항목만 빠지고 스캔은 계속된다).
+    _market_pool = ThreadPoolExecutor(max_workers=1)
+    _market_future = _market_pool.submit(fetch_market_external)
     universe = fetch_coin_universe(on_progress)
     candidates = universe["passed"]
     btc_change = None  # 마감봉으로 아래에서 계산 (실시간 등락률 금지)
@@ -1885,14 +2110,23 @@ def _run_scan_fresh(on_progress, bar_close_ms):
     structure_rows.sort(key=lambda r: (r["signalBarsAgo"],
                                        -r["turnover24h"]))
 
+    try:
+        market_external = _market_future.result(timeout=12)
+    except Exception:
+        market_external = {"global": None, "fearGreed": None}
+    finally:
+        _market_pool.shutdown(wait=False)
+    btc_change_pct = None if btc_change is None else round2(btc_change * 100)
     return {
         "asOf": iso_now(),
         "signalBarCloseMs": bar_close_ms,
         "universeTotal": universe["coinTotal"],
         "universePassed": len(universe["passed"]),
         "scanned": len(rows),
-        "btcChange24h": None if btc_change is None else round2(btc_change * 100),
+        "btcChange24h": btc_change_pct,
         "btcRegime": btc_regime,
+        "marketSummary": build_market_summary(
+            rows, btc_regime, btc_change_pct, market_external),
         "tradfiExcluded": universe["tradfiExcluded"],
         "stableExcluded": universe["stableExcluded"],
         "totalUsdt": universe["totalUsdt"],
@@ -3831,6 +4065,8 @@ function tradePlan(row,side,dir,compact){const entry=row.price;const sign=dir===
 function scoreBar(parts,penalty,color){return `<div class="scorebar"><div class="track">${parts.map((p,i)=>`<div style="width:${p[0]/85*100}%;background:${color};opacity:${1-i*0.16}" title="${p[0]}/${p[1]}"></div>`).join('')}</div>${penalty>0.5?`<span class="num xs" style="color:var(--warn)">감점 -${penalty.toFixed(0)}</span>`:''}</div>`}
 function guideHtml(){return `<details class="guide"><summary>매매법과 종목 보는 법 ${hl('var(--long)','롱')} ${hl('var(--short)','숏')} ${hl('var(--warn)','주의')} <span class="dim" style="float:right">펼치기 ▼</span></summary><div class="body">
 <p class="note"><b style="color:var(--text)">운영 순서</b> — ${hl('var(--gold)','1순위: 추세 금색 ★ 진입 후보')} → ${hl('var(--accent)','2순위: 눌림목 실전 후보')} (A등급부터) → ${hl('var(--entry)','3순위: 구조전환')} (체크 4점 강함만) 순으로 봅니다. <b style="color:var(--text)">같은 종목을 여러 모드로 중복 진입하지 마세요</b> (한 종목 한 포지션). <b style="color:var(--text)">후보가 없으면 쉬는 게 정답입니다</b> — 없는 날 억지로 찾지 마세요. 카드 위 <b style="color:var(--text)">추세·눌림·돌파 배지</b>는 그 종목이 어떤 조건으로 뽑혔는지 알려줍니다 (오늘의 1등은 추세입니다). 돌파는 가격이 직전 꼭짓점을 종가로 넘어서는 순간을 잡는 방식입니다.</p>
+<h2>0. 오늘 시장 종합 분석 (맨 위 카드)</h2>
+<p>스캔하면 BTC 배너보다 먼저 <b style="color:var(--text)">오늘 시장</b> 카드가 뜹니다. BTC 방향, BTC 도미넌스(전체 시총에서 비트코인이 차지하는 비율 — 내리면서 토탈이 오르면 알트로 돈이 옮겨가는 쪽), 토탈 시총과 24시간 변화, 전체 거래량, 스캔 알트 중 24시간 상승 종목 비율, 공포·탐욕 지수(0 극단적 공포 ~ 100 극단적 탐욕), 변동성(종목 중앙 4시간봉 ATR)을 종합해 <b style="color:var(--text)">롱 우세 / 숏 우세 / 방향 혼조·쉬는 날</b> 결론을 강조 글씨로 보여줍니다. 변동성이 매우 크거나, 변동성이 크면서 심리까지 극단이면 방향보다 <b style="color:var(--text)">쉬는 날</b>을 먼저 말합니다. 외부 데이터(CoinGecko·Alternative.me)를 못 가져오면 그 항목만 빼고 표시합니다. 이 카드는 시장 분위기 <b style="color:var(--text)">참고 표시 전용</b>이라 종목 점수·금색·오늘의 1등 선정에는 들어가지 않고, 공포탐욕·도미넌스는 검증된 진입 규칙이 아닙니다.</p>
 <h2>1. 매매법 — 컨플루언스 채점</h2>
 <p>전 코인 종목을 같은 기준으로 채점해 후보를 압축합니다. ${hl('var(--accent)','추세 30점')} ${hl('var(--accent)','상대강도 20점')} ${hl('var(--accent)','트리거 25점')} ${hl('var(--accent)','VWAP 위치 10점')}에서 ${hl('var(--warn)','펀딩·OI 과열 감점 최대 −15점')}을 뺍니다. 트리거는 ${hl('var(--long)','돌파')} 또는 추세 중 눌림 뒤 ${hl('var(--long)','재돌파')}입니다.</p>
 <ul><li><b style="color:var(--text)">점수는 마감봉 기준 · 스캔은 누를 때마다 새로 조회 · 현재가는 참고만</b> — 점수·신호·오늘의 1등은 직전 4시간 마감봉(마감 종가·변화율·VWAP·정산 펀딩·OI 마감 기준)으로만 계산해 봉 안에서 바뀌지 않습니다(리페인팅 방지). "지금 스캔" 버튼은 같은 마감 구간에서도 누를 때마다 종목·티커를 새로 조회합니다. 카드의 현재가는 마감 점수에는 들어가지 않지만, 마감 종가에서 방향 쪽 0.5×ATR 이상 더 가면 현재가 과열, 반대쪽 0.5×ATR 이상 밀리면 현재가 이탈 경고를 붙입니다. 오늘의 1등은 6체크를 통과해도 이 경고가 있으면 보류입니다. 이와 별도로 "지금 진행 중인 봉이 현재가로 마감하면" 몇 점인지 계산한 <b style="color:var(--text)">◆ 실시간 점수</b>를 표시 전용으로 보여줍니다 — 마감 점수·금색·오늘의 1등 선정·가상 기록은 바꾸지 않습니다.</li>
@@ -3953,6 +4189,26 @@ function positionCalcHtml(){const sz=sizing();const err=sizingError();const maxL
  <p class="xs dim">추천 수량은 바이비트 주문 단위에 맞게 내림해서 입력하세요. 필요 증거금·청산 거리는 유지증거금과 수수료를 뺀 근사값이라 실제 청산가와 다를 수 있습니다.</p></div></details>
  </section>`}
 function updateSizing(key,value){sizingText[key]=value;localStorage.setItem('pyScannerSizing',JSON.stringify(sizingText));clearTimeout(window._szT);window._szT=setTimeout(()=>{const ae=document.activeElement;const id=ae&&ae.id;render();if(id){const el=document.getElementById(id);if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length)}}},600)}
+function fmtUsdBig(v){if(!isFinite(v)||v===null||v===undefined||v<=0)return null;if(v>=1e12)return '$'+(v/1e12).toFixed(2)+'조';if(v>=1e9)return '$'+(v/1e9).toFixed(1)+'십억';if(v>=1e8)return '$'+(v/1e8).toFixed(1)+'억';return '$'+Math.round(v).toLocaleString('en-US')}
+function marketSummaryHtml(){const m=scan&&scan.marketSummary;
+ if(!m)return `<section class="card" style="margin-top:12px"><p class="small" style="margin:0"><b>오늘 시장 종합</b> <span class="dim">— 이전 스캔 결과라 시장 종합 분석이 없습니다. "지금 스캔"을 누르면 맨 위에 표시됩니다.</span></p></section>`;
+ const color=m.verdict==='long'?'var(--long)':m.verdict==='short'?'var(--short)':'var(--warn)';
+ const lines=[];
+ if(m.btcKind)lines.push(`BTC <b style="color:${m.btcKind==='up'?'var(--long)':m.btcKind==='down'?'var(--short)':'var(--warn)'}">${m.btcKind==='up'?'상승 흐름':m.btcKind==='down'?'하락 흐름':'횡보'}</b>${typeof m.btcChange24h==='number'?` · 24h <b style="color:${colorOf(m.btcChange24h)}">${pct(m.btcChange24h)}</b>`:''}`);
+ if(typeof m.dominancePct==='number'){const interp=m.dominanceDeltaPp!==null&&m.dominanceDeltaPp!==undefined?(m.dominanceDeltaPp<=-0.2?' → 알트로 돈 유입 쪽':m.dominanceDeltaPp>=0.2?' → BTC 쏠림·위험회피 쪽':' → 큰 변화 없음'):(m.dominancePct>=55?' (BTC 쏠림 강함)':m.dominancePct<50?' (알트 쪽에 돈이 많은 편)':' (보통 수준)');
+  lines.push(`BTC 도미넌스 <b>${m.dominancePct.toFixed(1)}%</b>${m.dominanceDeltaPp!==null&&m.dominanceDeltaPp!==undefined?` (24h 추정 ${m.dominanceDeltaPp>0?'+':''}${m.dominanceDeltaPp.toFixed(2)}%p)`:''}${interp}`)}
+ const cap=fmtUsdBig(m.totalMarketCapUsd);
+ if(cap)lines.push(`토탈 시총 <b>${cap}</b>${typeof m.totalChange24h==='number'?` · 24h <b style="color:${colorOf(m.totalChange24h)}">${pct(m.totalChange24h)}</b>`:''}`);
+ const vol=fmtUsdBig(m.totalVolumeUsd);
+ if(vol)lines.push(`${m.volumeSource==='scan'?'스캔 종목 거래대금':'전체 거래량'} <b>${vol}</b> (24h)`);
+ if(typeof m.altUpRatio==='number')lines.push(`알트 상승 비율 <b style="color:${m.altUpRatio>=55?'var(--long)':m.altUpRatio<=45?'var(--short)':'var(--warn)'}">${m.altUpRatio.toFixed(0)}%</b> <span class="dim">(스캔 알트 ${m.altCount}종목 중 24h 상승)</span>`);
+ if(typeof m.fearGreed==='number')lines.push(`공포·탐욕 지수 <b>${m.fearGreed}/100 ${esc(m.fearGreedLabel||'')}</b>${m.fearGreed>=80?' — 과열 주의':m.fearGreed<=20?' — 공포 극단, 급반등·급락 주의':''}`);
+ if(m.volatilityLabel)lines.push(`변동성 <b style="color:${m.volatilityLabel==='매우 높음'||m.volatilityLabel==='높음'?'var(--warn)':'var(--text)'}">${esc(m.volatilityLabel)}</b>${typeof m.medianAtrPct==='number'?` <span class="dim">(종목 중앙 4h ATR ${m.medianAtrPct.toFixed(1)}%)</span>`:''}`);
+ return `<section class="card" aria-label="오늘 시장 종합 분석" style="margin-top:12px;border:2px solid ${color}">
+ <div style="font-size:20px;font-weight:900;color:${color}">${esc(m.headline)}</div>
+ <div class="small" style="line-height:1.7;margin-top:6px">${lines.join('<br>')}</div>
+ <p style="font-size:15px;font-weight:800;line-height:1.6;margin:8px 0 0">${esc(m.conclusion)}</p>
+ <p class="xs dim" style="margin:6px 0 0">시장 분위기 참고 표시예요. 종목 점수·오늘의 1등 선정에는 들어가지 않아요. 출처: ${esc((m.sources||[]).join(' · '))}</p></section>`}
 function btcBannerHtml(){const r=scan.btcRegime;
  if(!r)return `<section class="card" style="margin-top:12px"><p class="small" style="margin:0"><b>BTC 시장 국면</b> <span style="color:var(--warn)">— 이번 스캔에서 BTC 데이터를 가져오지 못해 판정하지 못했습니다.</span> <span class="dim">"지금 스캔"을 누르면 국면과 카드별 순행/역행 표시가 채워집니다.</span></p></section>`;
  const color=r.kind==='up'?'var(--long)':r.kind==='down'?'var(--short)':'var(--warn)';
@@ -4820,6 +5076,7 @@ function render(){
  <p class="small dim">${scanning?esc(progress||'스캔 중…'):scan?`마지막 스캔 ${new Date(scan.asOf).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} (${ageLabel}) · 점수는 ${barCloseLabel} 마감봉 기준 · 스캔은 누를 때마다 새로 조회 · 현재가 과열·이탈 경고`:'아직 스캔 결과가 없습니다. "지금 스캔"을 누르면 이 PC에서 바이비트 공개 데이터로 바로 조회합니다.'}</p>
  ${stale?`<p class="card small" style="color:var(--warn);font-weight:600">⚠ 스캔 결과가 ${ageLabel} 것으로 오래됐습니다. 진입가·손절가·익절가가 현재 시장과 다를 수 있으니 "지금 스캔"으로 갱신한 뒤 판단하세요.</p>`:''}
  ${scanError?`<div class="card"><p class="small" style="color:var(--short);font-weight:600;margin:0">스캔 실패</p><p class="small">${esc(scanError.message)}</p><p class="num xs dim">${esc(scanError.detail||'')}</p>${scan?'<p class="xs dim">아래는 마지막 성공 스캔 결과입니다.</p>':''}</div>`:''}
+ ${scan?marketSummaryHtml():''}
  ${scan?btcBannerHtml():''}
  ${scan?todayTopPickHtml():''}
  ${guideHtml()}
