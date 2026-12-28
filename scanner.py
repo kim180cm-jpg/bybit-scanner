@@ -88,7 +88,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #     유지). 리스크 빠른 버튼 5%/10%. 전략 근거 등급표는 실전 항목만.
 #     가이드 삭제 기록 문장은 '제거한 모드' 한곳에만 둔다.
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.44"
+SCANNER_VERSION = "2026.12.24.45"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -4929,7 +4929,7 @@ function render(){
  </section>
 
  <section style="margin-top:12px;${scanTab!=='trend'?'display:none':''}">
- ${!scan?`<div class="card" style="padding:24px;text-align:center"><p style="font-weight:600">아직 스캔 결과가 없습니다</p><p class="small dim" style="line-height:1.6">${scanning?'이 PC에서 바이비트 공개 데이터로 전 종목을 스캔하고 있어요. 보통 10~30초 걸립니다.':'위 "지금 스캔" 버튼을 눌러 첫 스캔을 실행하세요. 파이썬이 이 PC에서 바이비트에 직접 접속해 조회합니다. 첫 스캔 이후에는 열어둔 동안 15분마다 자동 갱신됩니다.'}</p></div>`:''}
+ ${!scan?`<div class="card" style="padding:24px;text-align:center"><p style="font-weight:600">아직 스캔 결과가 없습니다</p><p class="small dim" style="line-height:1.6">${scanning?'이 PC에서 바이비트 공개 데이터로 전 종목을 스캔하고 있어요. 보통 10~30초 걸립니다.':'위 "지금 스캔" 버튼을 눌러 첫 스캔을 실행하세요. 파이썬이 이 PC에서 바이비트에 직접 접속해 조회합니다. 열어둔 동안 15분마다 자동 갱신됩니다.'}</p></div>`:''}
  ${scan&&items.length===0?`<p class="card small dim" style="padding:24px;text-align:center">${liveOnly?'지금 ◆ 실시간 자리 후보가 없습니다. 지금 가격으로 봉이 마감해도 60–69점·역행 아님·돌파 아님·과열 아님(EMA20 거리 1.5×ATR 미만 포함) 조건을 모두 만족하는 종목이 없다는 뜻이니, 무리해서 들어가지 말고 기다리세요.':goldOnly?'지금 ★ 금색 진입 후보가 없습니다. 60점대·역행 아님·돌파 아님 조건을 모두 만족하는 종목이 없다는 뜻이니, 무리해서 들어가지 말고 기다리세요.':marketFilter==='hideAgainst'?'시장 역행을 숨기면 조건에 맞는 종목이 없습니다. BTC 시장 필터를 전체 표시로 바꿔보세요.':dirFilter==='watch'?'관심종목이 없습니다. 종목 행의 별을 눌러 추가하세요.':'조건에 맞는 종목이 없습니다. 최소 점수를 낮춰보세요.'}</p>`:''}
  ${itemsListHtml(items)}
  ${scan?'<p class="xs dim" style="line-height:1.6;margin-top:12px">점수는 확률이 아니라 검토 우선순위입니다 (추세 만점 85, 가중치는 검증 대상 가설). 매매 계획의 손절가는 구조 스윙 또는 2×ATR 무효화 가격입니다. 진입 전 현재가·차트·호가·펀딩 정산 시각을 직접 확인하세요.</p>':''}
@@ -4993,10 +4993,20 @@ async function runBacktest(){
  }finally{bt.running=false;bt.progress='';render()}
 }
 
+// 자동 스캔: 열어둔 동안 15분마다 새로 조회한다. 저장된 스캔이 아예 없어도
+// 첫 스캔부터 자동으로 돌고, 실패하면 1분 뒤 다시 시도한다(연속 재시도 방지).
+let lastAutoScanAttempt=0;
+function autoScanDue(){return !scan||Date.now()-new Date(scan.asOf).getTime()>15*60000}
+function maybeAutoScan(){
+ if(scanning||!autoScanDue())return;
+ if(Date.now()-lastAutoScanAttempt<60000)return;
+ lastAutoScanAttempt=Date.now();runScan();
+}
 render();
 loadPaper();
-if(scan&&Date.now()-new Date(scan.asOf).getTime()>15*60000)runScan();
-setInterval(()=>{if(scan&&Date.now()-new Date(scan.asOf).getTime()>15*60000)runScan();else render()},60000);
+maybeAutoScan();
+setInterval(()=>{if(autoScanDue())maybeAutoScan();else render()},60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)maybeAutoScan()});
 </script>
 </body>
 </html>
