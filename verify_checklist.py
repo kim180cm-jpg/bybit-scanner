@@ -301,6 +301,77 @@ check("9b. 시장 종합 자가점검 (롱 판정·누락 항목 제외·고변�
       _ms_ok, _ms_detail)
 print(f"   시장 종합 자가점검 수치: {_ms_detail}")
 
+
+# 10) v35 기준 통일 (폰과 동일)
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _v35
+    _fund_ok = (
+        _v35.funding_interval_min({"fundingInterval": 60}) == 60
+        and _v35.funding_interval_min({"fundingInterval": 0}) == 480
+        and _v35.funding_interval_min({}) == 480
+        and abs(_v35.funding_annual_rate(0.0001, 480) - 0.1095) < 1e-9
+        and abs(_v35.funding_annual_factor(60) - 8760) < 1e-9
+        and _v35.TOP_PICK_FUNDING_ANNUAL_MAX == 0.3)
+    # 6체크 펀딩: 연 10.95%(기본)는 통과, 연 30% 초과는 탈락
+    _daily = {"ema20": 110, "ema50": 100, "lastClose": 115}
+    _six = lambda rate, mins=480: _v35.top_pick_checks(
+        1, 65, "눌림 재돌파", "aligned", _daily, 100, 98, 1.0,
+        rate, 99, 10, mins)["checks"][4]
+    _six_ok = _six(0.0001) and not _six(0.0003) and _six(0.0001, 60) is False
+    _rs = _v35.rs_percentiles(
+        [{"symbol": f"S{i}USDT", "rsRaw": float(i)} for i in range(40)],
+        {f"S{i}USDT" for i in range(30)})
+    _rs_ok = _rs["S0USDT"] == 0 and _rs["S29USDT"] == 100 and _rs["S39USDT"] == 100
+    _bars35 = [{"start": i * _v35.BAR_4H_MS, "open": 100, "high": 101,
+                "low": 99, "close": 100, "volume": 100.0} for i in range(10)]
+    _temp35 = _v35.live_temp_candle(_bars35, 101, current_volume=50,
+                                    elapsed_ratio=0.25)
+    _temp_cap = _v35.live_temp_candle(_bars35, 101, current_volume=1000,
+                                      elapsed_ratio=0.25)
+    _temp_fb = _v35.live_temp_candle(_bars35, 101)
+    _vol_ok = (_temp35["volume"] == 200 and _temp_cap["volume"] == 300
+               and _temp_fb["volume"] == 100)
+    _paper_ok = (
+        _v35.PAPER_BACKTEST_REF is None
+        and _v35.paper_exit_mode({}) == "full2r"
+        and _v35.paper_exit_mode({"exitMode": "half1r"}) == "half1r"
+        and '"exitMode": "half1r"' in SRC and "byExitMode" in SRC)
+    _merged, _counts = _v35.paper_import_merge([], [{
+        "symbol": "BTCUSDT", "dir": "long", "mode": "trend",
+        "entryTime": 1000, "entry": 100, "stop": 95,
+        "exitMode": "half1r", "status": "open"}])
+    _merge_ok = _merged[0].get("exitMode") == "half1r"
+    _v35_ok = _fund_ok and _six_ok and _rs_ok and _vol_ok and _paper_ok and _merge_ok
+    _v35_detail = (f"펀딩={_fund_ok} 6체크={_six_ok} 상대강도={_rs_ok} "
+                   f"거래량={_vol_ok} 기록={_paper_ok} 병합={_merge_ok}")
+except Exception as exc:
+    _v35_ok = False
+    _v35_detail = f"v35 자가점검 예외: {exc}"
+check("10a. v35 계산 자가점검 (펀딩 간격·연30%·상위30·거래량 환산·exitMode)",
+      _v35_ok, _v35_detail)
+print(f"   v35 자가점검 수치: {_v35_detail}")
+check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라벨·재검증)",
+      all(x in SRC for x in (
+          "sticky-bar", "stickyBarHtml", "다음 4h 마감",
+          "card-first-line", "card-second-line", "손절폭 ${side.riskPct",
+          "sixCheckFailLine", "6체크 탈락:",
+          "검증됨(재검증 필요)", "참고용", "관찰 중",
+          "옛 방식 수치 — 재검증 필요", "옛 방식 검증 통과, 새 방식 재검증 필요",
+          "실시간 거래량은 진행분 환산", "거래대금 상위 30종목",
+          "525600/(row.fundingIntervalMin||480)", "fundingAnnual<=30",
+          "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
+          "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
+          "idx - 499", "pullback_scan_candidate(c4h[-220:]",
+          "structure_scan_candidate(c4h[-220:]"))
+      and 'SCANNER_VERSION = "2026.12.24.35"' in SRC,
+      "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
+check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
+      "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
+      and SRC.count("self._local_origin_ok()") >= 2
+      and "모든 POST 엔드포인트에 출처 검사" in SRC,
+      "do_POST 전체에 출처 검사가 있어야 함")
+
 failed = 0
 for name, ok, detail in checks:
     print(("✓ " if ok else "✗ ") + name + ("" if ok else f"  <- {detail}"))
