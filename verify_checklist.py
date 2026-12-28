@@ -368,7 +368,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499"))
-      and 'SCANNER_VERSION = "2026.12.24.43"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.44"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -1011,7 +1011,10 @@ check("18. 시작 화면 크롬 열기 (open_scanner_page, 기본 브라우저 �
       "def open_scanner_page(url):" in SRC
       and "threading.Timer(0.6, lambda: open_scanner_page(url)).start()" in SRC
       and "lambda: webbrowser.open(url)" not in SRC
-      and "크롬으로 자동으로 열립니다" in SRC,
+      and "크롬으로 자동으로 열립니다" in SRC
+      and "App Paths" in SRC and "winreg" in SRC
+      and '"--new-window"' in SRC
+      and "스캐너 화면을 크롬으로 열었습니다" in SRC,
       "main()이 open_scanner_page로 크롬을 열어야 함")
 
 
