@@ -3,7 +3,7 @@
 """
 바이비트 선물 종목 스캐너 — 파이썬 로컬 웹앱 (표준 라이브러리만 사용)
 
-실행:  python scanner.py   →  http://localhost:8765 자동 열림
+실행:  python scanner.py   →  http://localhost:8765 크롬으로 자동 열림
 원본 Muse Space 스캐너(scanner.ts / App.tsx / Backtest.tsx)의 로직과 화면을
 그대로 이식했다. 점수 가중치·임계값은 원본과 동일하며 검증 대상 가설이다.
 데이터는 이 PC에서 바이비트 공개 API를 직접 호출해 가져온다 (API 키 불필요).
@@ -88,7 +88,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #     유지). 리스크 빠른 버튼 5%/10%. 전략 근거 등급표는 실전 항목만.
 #     가이드 삭제 기록 문장은 '제거한 모드' 한곳에만 둔다.
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.42"
+SCANNER_VERSION = "2026.12.24.43"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -5217,6 +5217,31 @@ def _find_chrome():
     return None
 
 
+def open_scanner_page(url):
+    """스캐너 시작 화면을 크롬으로 연다.
+
+    크롬이 없거나 실행에 실패할 때만 기본 브라우저로 폴백한다.
+    """
+    chrome = _find_chrome()
+    if chrome:
+        try:
+            kwargs = {}
+            if os.name == "nt":
+                kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            subprocess.Popen([chrome, url], shell=False,
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             close_fds=True, **kwargs)
+            return True
+        except OSError:
+            pass  # 아래 기본 브라우저 폴백으로
+    try:
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
 def open_bybit(symbol):
     """종목 페이지를 크롬으로 연다. (응답 dict, HTTP 상태) 반환.
 
@@ -5465,10 +5490,10 @@ def main():
     url = f"http://localhost:{port}"
     print("=" * 56)
     print(" 바이비트 선물 종목 스캐너 (파이썬 로컬 버전)")
-    print(f" 브라우저에서 {url} 를 여세요. (자동으로 열립니다)")
+    print(f" 크롬에서 {url} 를 여세요. (크롬으로 자동으로 열립니다)")
     print(" 종료하려면 이 창에서 Ctrl+C 를 누르세요.")
     print("=" * 56)
-    threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    threading.Timer(0.6, lambda: open_scanner_page(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
