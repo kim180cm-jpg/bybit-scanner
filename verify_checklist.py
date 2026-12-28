@@ -147,6 +147,7 @@ check("7d. 패턴 탐지 자가점검 (합성 캔들 핀바/음봉장악형/흑�
 check("8a. 실시간 배지·이중 테두리·필터·가이드 범례",
       all(x in SRC for x in (
           "live_temp_candle", "live_candidate_ok", "live_both_valid",
+          "live_ema20_dist_atr", "실시간 과열 보류", "EMA20에서 방향 쪽",
           "◆ 실시간", "좋은 자리 아직 유효", "4시간봉</span>",
           "outline:2px solid var(--teal)",
           "linear-gradient(90deg,var(--gold-strong),var(--teal-strong))",
@@ -210,12 +211,22 @@ try:
     _lm = _metrics(_bars + [_temp], _live_price)
     _live = _sc.score_side(_lm, 1, 50)
     _move = _sc.live_move_atr(1, _closed_price, _live_price, _cm["atrVal"])
+    _ema_dist = _sc.live_ema20_dist_atr(1, _cm["ema20"], _live_price,
+                                        _cm["atrVal"])
     _cand = _sc.live_candidate_ok(_live["score"], _live["triggerKind"],
-                                  "aligned", _move)
+                                  "aligned", _move, _ema_dist)
     _over_move = _sc.live_move_atr(
         1, _closed_price, _closed_price + 0.6 * _cm["atrVal"], _cm["atrVal"])
     _over_cand = _sc.live_candidate_ok(_live["score"], _live["triggerKind"],
-                                       "aligned", _over_move)
+                                       "aligned", _over_move, _ema_dist)
+    # EMA20 거리 과열 경계: 1.49×ATR 통과, 1.50×ATR 제외 (롱·숏 양쪽)
+    _ema_edge_ok = (
+        _sc.live_candidate_ok(65, "눌림 재돌파", "aligned", 0.0, 1.49)
+        and not _sc.live_candidate_ok(65, "눌림 재돌파", "aligned", 0.0, 1.50)
+        and not _sc.live_candidate_ok(65, "눌림 재돌파", "aligned", 0.0, None)
+        and _sc.live_ema20_dist_atr(1, 100.0, 103.0, 2.0) == 1.5
+        and _sc.live_ema20_dist_atr(-1, 100.0, 97.0, 2.0) == 1.5
+        and _sc.live_ema20_dist_atr(-1, 100.0, 103.0, 2.0) == -1.5)
     _live_ok = (
         50 <= _closed["score"] < 60
         and 60 <= _live["score"] < 70
@@ -225,7 +236,7 @@ try:
         and _temp["high"] == max(_closed_price, _live_price)
         and _temp["low"] == min(_closed_price, _live_price)
         and _temp["volume"] == _bars[-1]["volume"]
-        and not _over_cand
+        and not _over_cand and _ema_edge_ok
         and _sc.live_both_valid(True, True, 0.4)
         and not _sc.live_both_valid(True, True, 0.5)
         and not _sc.live_both_valid(True, True, -0.5)
