@@ -1,6 +1,6 @@
 {
-  "notes": "PC에서 실행하면 선물종목스캐너 화면(localhost)이 크롬 새 창으로 열립니다. 레지스트리(App Paths)·PATH까지 찾아 크롬 설치 위치가 달라도 크롬으로 엽니다. 다른 기능 무변경. paper_trades.json 그대로 두세요.",
-  "sha256": "6a281570093956215b90ef29e33db1d5df124e7d20d8728c8e65524f00a3cf07",
+  "version": "2026.12.24.45",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/scanner.py",
-  "version": "2026.12.24.44"
+  "sha256": "f7e76850218409f361eae74f78edfdab34d728412e274368ec055c126fffa810",
+  "notes": "자동 스캔 수정: 열어둔 동안 15분마다 자동 재스캔, 저장 스캔이 없어도 첫 스캔 자동. 스캐너 화면 크롬 열기 유지. 다른 기능 무변경. paper_trades.json 그대로 두세요."
 }
