@@ -369,7 +369,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499"))
-      and 'SCANNER_VERSION = "2026.12.24.39"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.40"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -869,6 +869,47 @@ except Exception as exc:
 check("15b. 삭제/보존 자가점검 (눌림·구조전환 신규 기록 없음, 기존 기록 "
       "보존·집계, 60/20선 자동 기록, 200선 숏 거부)", _del_ok, _del_detail)
 print(f"   삭제/보존 자가점검 수치: {_del_detail}")
+
+
+
+# 16) 화면 리디자인 (겹침 방지, 표시 전용)
+_render = segment("function render(){")
+_order_keys = ("${scan?marketSummaryHtml():''}", "${scan?todayTopPickHtml():''}",
+               "${scan?btcBannerHtml():''}", "${itemsListHtml(items)}",
+               "${positionCalcHtml()}", "${guideHtml()}",
+               "${paperHtml()}", "${backtestHtml()}")
+_order_idx = [_render.find(k) for k in _order_keys]
+check("16a. 화면 순서 (시장→1등→BTC→종목→계산기/가이드/기록/백테스트)",
+      all(i >= 0 for i in _order_idx)
+      and _order_idx == sorted(_order_idx)
+      and "① 오늘 시장" in SRC and "② 오늘의 1등" in SRC
+      and "③ BTC 분석 차트" in SRC and "④ 진입자리 좋은 종목" in SRC
+      and "⑤ 나머지 후보" in SRC and "⑥ 계산기" in SRC,
+      "render 순서가 시장→오늘의 1등→BTC 차트→좋은 종목/나머지→"
+      "계산기/가이드/기록/백테스트여야 함")
+check("16b. 밝은 카드 디자인 + 고정 바/배지/버튼 줄바꿈 (겹침 방지)",
+      all(x in SRC for x in (
+          "--bg:#f4f6f8", "border-radius:16px", "font-size:16px",
+          ".sticky-bar{position:sticky", "flex-wrap:wrap",
+          ".badge{display:inline-flex", "overflow-wrap:anywhere",
+          ".chiprow{display:flex;flex-wrap:wrap",
+          ".chiprow button.on{", "min-height:44px",
+          "@media(max-width:640px)", "overflow-x:clip",
+          "market-headline", "market-lines", "score-big",
+          "${fmtScore(score)}/85점", "${fmtScore(top.item.score)}/85점")),
+      "밝은 배경/흰 카드 16px, 고정 바·배지·탭 줄바꿈, 큰 버튼, "
+      "좁은 창 대응, 카드 첫 줄 점수 만점(/85점)이 있어야 함")
+check("16c. 표 가로 스크롤 상자 + 차트 반응형 (넘침 금지)",
+      SRC.count('<div class="table-wrap"><table') == SRC.count("<table")
+      and SRC.count("<table") >= 9
+      and ".table-wrap{overflow-x:auto" in SRC
+      and "table.stat{width:100%;min-width:560px" in SRC
+      and 'class="chart-svg"' in SRC
+      and ".chart-svg{flex:1 1 auto;width:100%" in SRC
+      and ".chart-box{display:flex;width:100%" in SRC
+      and "chart-labels" in SRC,
+      "모든 표가 .table-wrap(overflow-x:auto) 안에 있고, 미니차트/BTC "
+      "차트 SVG가 너비 100% 반응형이어야 함")
 
 
 failed = 0
