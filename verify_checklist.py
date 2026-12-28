@@ -82,10 +82,10 @@ check("5. 가상 기록/성적표 (paper_trades.json, 내보내기/가져오기)
       "paper_trades.json" in SRC and "가상 진입 성적표" in SRC
       and "기록 내보내기" in SRC and "기록 가져오기" in SRC)
 
-# 6) 백테스트 글자 복사 (4개 모드 모두)
-check("6. 백테스트 결과 글자 복사 (4개 모드)",
-      SRC.count("결과 글자 복사") >= 4 and "backtestCopyText" in SRC,
-      f"'결과 글자 복사' 버튼 {SRC.count('결과 글자 복사')}개 (4개 이상 필요)")
+# 6) 백테스트 글자 복사 (5개 모드 모두)
+check("6. 백테스트 결과 글자 복사 (5개 모드)",
+      SRC.count("결과 글자 복사") >= 5 and "backtestCopyText" in SRC,
+      f"'결과 글자 복사' 버튼 {SRC.count('결과 글자 복사')}개 (5개 이상 필요)")
 
 # 7) 캔들 패턴 배지 (추세·눌림·돌파 카드 + 오늘의 1등, 아이콘 범례)
 pattern_names = ("핀바", "눌림스파이크로우", "더블바텀", "상승플래그돌파",
@@ -364,7 +364,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499", "pullback_scan_candidate(c4h[-220:]",
           "structure_scan_candidate(c4h[-220:]"))
-      and 'SCANNER_VERSION = "2026.12.24.36"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.37"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -376,7 +376,7 @@ check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
 check("11a. 화살표 탭·기본값·판정 기준·복사 버튼·쉬운 규칙 설명",
       all(x in SRC for x in (
           "화살표 자리 (EMA200 돌파)", "['arrow','화살표 자리 (EMA200 돌파)']",
-          "function setBtMode(v)", "bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02",
+          "function setBtMode(v)", "if(v==='arrow'||v==='arrowPullback'){bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02}",
           "캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다",
           "캔들 돌파만으로는 신호를 만들지 않습니다",
           "판정 체크리스트 (기준은 결과를 보기 전에 고정)",
@@ -385,8 +385,9 @@ check("11a. 화살표 탭·기본값·판정 기준·복사 버튼·쉬운 규�
           "function arrowResultHtml(result)", "생존편향 경고",
           "추세강도 15~17.9/30", "추세강도 18~23.9/30", "추세강도 24+/30",
           "ARROW_TREND_MIN = 15", "ARROW_WARMUP_BARS = 510",
-          'mode not in ("trend", "pullback", "structure", "arrow")',
-          '365 if mode == "arrow" else 180', '30 if mode == "arrow" else 20'))
+          'mode not in ("trend", "pullback", "structure", "arrow", "arrowPullback")',
+          '365 if mode in ("arrow", "arrowPullback") else 180',
+          '30 if mode in ("arrow", "arrowPullback") else 20'))
       and "결과 글자 복사" in segment("function arrowResultHtml(result)")
       and "arrowCopyText(result)" in segment("function backtestCopyText(result)")
       and "arrowResultHtml(result)" in segment("function backtestResultHtml(result)"),
@@ -442,6 +443,106 @@ check("11b. 화살표 신호 자가점검 (롱·숏 대칭, EMA20 미돌파·다
       "실패·추세강도 15/30 미만 무신호, EMA200 500봉 창 일치)",
       _arrow_ok, _arrow_detail)
 print(f"   화살표 자가점검 수치: {_arrow_detail}")
+
+
+# 12) 화살표 눌림 재진입 백테스트 탭
+check("12a. 화살표 눌림 재진입 탭·기본값·판정 기준·복사 버튼·쉬운 규칙 설명",
+      all(x in SRC for x in (
+          "화살표 눌림 재진입", "['arrowPullback','화살표 눌림 재진입']",
+          "돌파 직후 바로 추격하지 않고, 눌렸다가 다시 방향으로 마감할 때만 들어갑니다",
+          "12봉 안에", "18봉 안에", "EMA20+0.5×ATR", "EMA20-0.5×ATR",
+          "종가>직전 봉 고가", "종가<직전 봉 저가",
+          "눌림 구간(터치 봉~확인 봉) 극값 바깥 0.5×ATR",
+          "function arrowPullbackCopyText(result)",
+          "function arrowPullbackResultHtml(result)",
+          "def arrow_pullback_signals(candles",
+          "ARROW_PULLBACK_TOUCH_BARS = 12",
+          "ARROW_PULLBACK_RESUME_BARS = 18",
+          '"pullbackCount"', '"resumeConfirmedCount"',
+          '"invalidatedCount"', '"noPullbackCount"', '"noResumeCount"',
+          'params.get("mode") in ("arrow", "arrowPullback")'))
+      and "결과 글자 복사" in segment("function arrowPullbackResultHtml(result)")
+      and "판정 체크리스트 (기준은 결과를 보기 전에 고정)" in segment(
+          "function arrowPullbackResultHtml(result)")
+      and "생존편향 경고" in segment("function arrowPullbackResultHtml(result)")
+      and "equityHtml(result)" in segment("function arrowPullbackResultHtml(result)")
+      and "롱 / 숏 분해" in segment("function arrowPullbackResultHtml(result)")
+      and all(x in segment("function arrowPullbackCopyText(result)")
+              for x in ("셋업 ${result.setupCount}개",
+                        "눌림 터치 ${result.pullbackCount}개",
+                        "재개 확인 ${result.resumeConfirmedCount}개",
+                        "추세강도 15/30 미만 제외",
+                        "손절폭 제외", "생존편향 경고",
+                        "[판정 체크리스트 (기준 사전 고정)]"))
+      and "arrowPullbackCopyText(result)" in segment(
+          "function backtestCopyText(result)")
+      and "arrowPullbackResultHtml(result)" in segment(
+          "function backtestResultHtml(result)"),
+      "화살표 눌림 재진입 모드 선택·기본값·사전 고정 판정 기준·판정 "
+      "체크리스트·셋업/눌림/확인/제외 수 포함 글자 복사·누적 그래프·"
+      "롱/숏 분해·생존편향·쉬운 규칙 설명이 있어야 함")
+
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _pb_sc
+
+    def _pb_bars(specs):
+        out = [{"start": i * _pb_sc.BAR_4H_MS, "open": 100.0,
+                "high": 100.3, "low": 99.7, "close": 100.0,
+                "volume": 1000.0} for i in range(520)]
+        for o, h, l, c in specs:
+            out.append({"start": len(out) * _pb_sc.BAR_4H_MS, "open": o,
+                        "high": h, "low": l, "close": c, "volume": 1000.0})
+        return out
+
+    _pb_long_specs = [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
+                      (101, 101.1, 100.2, 100.6),
+                      (100.6, 101.6, 100.5, 101.5)] + \
+                     [(101.5, 101.7, 101.3, 101.5)] * 5
+    _pb_mirror = [(200 - o, 200 - l, 200 - h, 200 - c)
+                  for o, h, l, c in _pb_long_specs]
+    _pb_long = _pb_sc.arrow_pullback_signals(_pb_bars(_pb_long_specs))
+    _pb_short = _pb_sc.arrow_pullback_signals(_pb_bars(_pb_mirror))
+    _pb_no_pull = _pb_sc.arrow_pullback_signals(_pb_bars(
+        [(100, 101.3, 99.9, 101)] +
+        [(101 + 0.1 * i, 101.3 + 0.1 * i, 100.9 + 0.1 * i, 101.1 + 0.1 * i)
+         for i in range(20)]))
+    _pb_invalid = _pb_sc.arrow_pullback_signals(_pb_bars(
+        [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
+         (101, 101.3, 99.6, 99.8)] + [(99.8, 100.0, 99.6, 99.8)] * 10))
+    _pb_no_resume = _pb_sc.arrow_pullback_signals(_pb_bars(
+        [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
+         (101, 101.1, 100.2, 100.6)] + [(100.6, 100.9, 100.4, 100.7)] * 20))
+    _pb_ok = (
+        len(_pb_long["signals"]) == 1
+        and _pb_long["signals"][0]["dir"] == 1
+        and _pb_long["signals"][0]["arrowIdx"] == 520
+        and _pb_long["signals"][0]["touchIdx"] == 522
+        and _pb_long["signals"][0]["idx"] == 523
+        and _pb_long["signals"][0]["widthOk"]
+        and _pb_long["pullbackCount"] == 1
+        and _pb_long["resumeConfirmedCount"] == 1
+        and len(_pb_short["signals"]) == 1
+        and _pb_short["signals"][0]["dir"] == -1
+        and _pb_short["signals"][0]["idx"] == 523
+        and _pb_short["signals"][0]["widthOk"]
+        and not _pb_no_pull["signals"]
+        and _pb_no_pull["pullbackCount"] == 0
+        and _pb_no_pull["noPullbackCount"] == 1
+        and not _pb_invalid["signals"]
+        and _pb_invalid["invalidatedCount"] == 1
+        and not _pb_no_resume["signals"]
+        and _pb_no_resume["pullbackCount"] == 1
+        and _pb_no_resume["noResumeCount"] == 1)
+    _pb_detail = (f"롱={_pb_long} 숏={_pb_short} 눌림없음={_pb_no_pull} "
+                  f"무효={_pb_invalid} 재개없음={_pb_no_resume}")
+except Exception as exc:
+    _pb_ok = False
+    _pb_detail = f"화살표 눌림 재진입 자가점검 예외: {exc}"
+check("12b. 화살표 눌림 재진입 신호 자가점검 (롱·숏 눌림 재진입, 눌림 없이 "
+      "바로 가면·EMA200 반대 마감·재개 확인 미충족 무신호)",
+      _pb_ok, _pb_detail)
+print(f"   화살표 눌림 재진입 자가점검 수치: {_pb_detail}")
 
 failed = 0
 for name, ok, detail in checks:
