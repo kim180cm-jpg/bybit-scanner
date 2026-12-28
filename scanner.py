@@ -88,7 +88,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #     유지). 리스크 빠른 버튼 5%/10%. 전략 근거 등급표는 실전 항목만.
 #     가이드 삭제 기록 문장은 '제거한 모드' 한곳에만 둔다.
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.43"
+SCANNER_VERSION = "2026.12.24.44"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -5181,9 +5181,42 @@ def _chrome_candidates():
     """플랫폼별 크롬 실행 파일 후보 경로 (존재 확인은 _find_chrome에서)."""
     cands = []
     if os.name == "nt" or sys.platform.startswith("win"):
+        # 1) 레지스트리 App Paths: 크롬이 어디에 설치됐든 실제 경로를 가리킨다.
+        #    고정 폴더만 찾으면 다른 드라이브/폴더 설치 시 못 찾아 기본
+        #    브라우저(웨일 등)로 열려 버리므로 이걸 가장 먼저 본다.
+        try:
+            import winreg
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                for view in (0, getattr(winreg, "KEY_WOW64_64KEY", 0),
+                             getattr(winreg, "KEY_WOW64_32KEY", 0)):
+                    try:
+                        with winreg.OpenKey(
+                                hive,
+                                r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+                                r"\App Paths\chrome.exe",
+                                0, winreg.KEY_READ | view) as key:
+                            path, _ = winreg.QueryValueEx(key, None)
+                        if path:
+                            cands.append(os.path.expandvars(str(path).strip('"')))
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+        # 2) PATH에 등록된 chrome
+        for name in ("chrome.exe", "chrome"):
+            try:
+                found = shutil.which(name)
+            except Exception:
+                found = None
+            if found:
+                cands.append(found)
+        # 3) 일반적인 설치 폴더
         roots = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
                  os.environ.get("LOCALAPPDATA"),
                  r"C:\Program Files", r"C:\Program Files (x86)"]
+        home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+        if home:
+            roots.append(os.path.join(home, "AppData", "Local"))
         for root in roots:
             if root:
                 cands.append(os.path.join(root, "Google", "Chrome",
@@ -5228,14 +5261,19 @@ def open_scanner_page(url):
             kwargs = {}
             if os.name == "nt":
                 kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-            subprocess.Popen([chrome, url], shell=False,
+            # --new-window: 크롬이 이미 켜져 있어도 스캐너 창이 따로 뜬다.
+            subprocess.Popen([chrome, "--new-window", url], shell=False,
                              stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL,
                              close_fds=True, **kwargs)
+            print(f" 스캐너 화면을 크롬으로 열었습니다: {chrome}")
             return True
-        except OSError:
-            pass  # 아래 기본 브라우저 폴백으로
+        except OSError as e:
+            print(f" 크롬 실행 실패({e}) — 기본 브라우저로 엽니다.")
+    else:
+        print(" 크롬을 찾지 못해 기본 브라우저로 엽니다. "
+              "크롬이 설치돼 있으면 설치 경로를 확인하세요.")
     try:
         return bool(webbrowser.open(url))
     except Exception:
