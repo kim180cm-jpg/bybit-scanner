@@ -1,6 +1,6 @@
 {
-  "notes": "PC 스캐너 시작 화면을 크롬으로 열도록 변경(크롬 없거나 실행 실패 시 기본 브라우저 폴백). 다른 기능·점수·판정 규칙 무변경. paper_trades.json 그대로 두세요.",
-  "sha256": "c7a0b252f48bb7bdb7b86ede0a728bf166757fdbde1666d0e0a86bf572a536d1",
+  "notes": "PC에서 실행하면 선물종목스캐너 화면(localhost)이 크롬 새 창으로 열립니다. 레지스트리(App Paths)·PATH까지 찾아 크롬 설치 위치가 달라도 크롬으로 엽니다. 다른 기능 무변경. paper_trades.json 그대로 두세요.",
+  "sha256": "6a281570093956215b90ef29e33db1d5df124e7d20d8728c8e65524f00a3cf07",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/scanner.py",
-  "version": "2026.12.24.43"
+  "version": "2026.12.24.44"
 }
