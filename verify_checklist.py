@@ -57,6 +57,10 @@ check("2c. 눌림목 카드 미니차트",
 struct = segment("function structureCard(")
 check("2d. 구조전환 카드 미니차트",
       "miniChartDetails(row.chart,row.chart1d" in struct)
+arrow_card = segment("function arrowPullbackCard(")
+check("2f. 화살표 눌림 카드 미니차트",
+      "miniChartDetails(row.chart,row.chart1d" in arrow_card
+      and "<details" not in arrow_card)
 check("2e. EMA20/50/200 + 진입/손절선만",
       "EMA20" in SRC and "EMA50" in SRC and "EMA200" in SRC
       and "{label:'진입'" in SRC and "{label:'손절'" in SRC
@@ -83,7 +87,7 @@ check("5. 가상 기록/성적표 (paper_trades.json, 내보내기/가져오기)
       and "기록 내보내기" in SRC and "기록 가져오기" in SRC)
 
 # 6) 백테스트 글자 복사 (5개 모드 모두)
-check("6. 백테스트 결과 글자 복사 (5개 모드)",
+check("6. 백테스트 결과 글자 복사 (7개 모드)",
       SRC.count("결과 글자 복사") >= 5 and "backtestCopyText" in SRC,
       f"'결과 글자 복사' 버튼 {SRC.count('결과 글자 복사')}개 (5개 이상 필요)")
 
@@ -92,15 +96,15 @@ pattern_names = ("핀바", "눌림스파이크로우", "더블바텀", "상승�
                  "상승쐐기돌파", "역헤드앤숄더", "윗꼬리핀바", "음봉장악형",
                  "흑삼병", "윗꼬리연발", "역V자", "더블탑",
                  "디센딩트라이앵글돌파")
-check("7a. 패턴 배지 3개 카드 + 오늘의 1등 (아이콘 13종·반대 경고)",
+check("7a. 패턴 배지 5개 카드 + 오늘의 1등 (아이콘 13종·반대 경고)",
       all("patternBadgesHtml(row,dir)" in segment(f"function {fn}(")
           for fn in ("rowCard", "pullbackCard", "structureCard",
-                     "todayTopPickHtml"))
+                     "arrowPullbackCard", "todayTopPickHtml"))
       and "PATTERN_ICON_PATHS" in SRC and "<svg viewBox=" in SRC
       and all(f"'{n}'" in SRC for n in pattern_names)
       and "패턴 겹침" in SRC and "참고 경고 · 반대 패턴" in SRC
       and "진입 금지 아님" in SRC,
-      "세 카드와 1등 카드에 patternBadgesHtml 호출, 아이콘 13종, 반대 패턴 참고 경고가 있어야 함")
+      "네 카드와 1등 카드에 patternBadgesHtml 호출, 아이콘 13종, 반대 패턴 참고 경고가 있어야 함")
 check("7b. 오늘의 1등 선정 순서 (6체크 → 패턴 겹침 → 선정점수 → 거래대금)",
       "b.passCount-a.passCount||b.patternOverlap-a.patternOverlap"
       "||b.rankScore-a.rankScore||b.item.row.turnover24h" in SRC
@@ -364,7 +368,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499", "pullback_scan_candidate(c4h[-220:]",
           "structure_scan_candidate(c4h[-220:]"))
-      and 'SCANNER_VERSION = "2026.12.24.37"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.38"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -375,8 +379,8 @@ check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
 # 11) 화살표 자리 (EMA200 돌파) 백테스트 탭
 check("11a. 화살표 탭·기본값·판정 기준·복사 버튼·쉬운 규칙 설명",
       all(x in SRC for x in (
-          "화살표 자리 (EMA200 돌파)", "['arrow','화살표 자리 (EMA200 돌파)']",
-          "function setBtMode(v)", "if(v==='arrow'||v==='arrowPullback'){bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02}",
+          "화살표 자리 (200선 돌파)", "['arrow','화살표 자리 (200선 돌파)']",
+          "function setBtMode(v)", "if(v==='arrow'||v==='arrowPullback'||v==='arrowPullback60'||v==='arrowPullback20'){bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02}",
           "캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다",
           "캔들 돌파만으로는 신호를 만들지 않습니다",
           "판정 체크리스트 (기준은 결과를 보기 전에 고정)",
@@ -385,9 +389,10 @@ check("11a. 화살표 탭·기본값·판정 기준·복사 버튼·쉬운 규�
           "function arrowResultHtml(result)", "생존편향 경고",
           "추세강도 15~17.9/30", "추세강도 18~23.9/30", "추세강도 24+/30",
           "ARROW_TREND_MIN = 15", "ARROW_WARMUP_BARS = 510",
-          'mode not in ("trend", "pullback", "structure", "arrow", "arrowPullback")',
-          '365 if mode in ("arrow", "arrowPullback") else 180',
-          '30 if mode in ("arrow", "arrowPullback") else 20'))
+          'mode not in ("trend", "pullback", "structure", "arrow", "arrowPullback",',
+          '"arrowPullback60", "arrowPullback20")',
+          '365 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 180',
+          '30 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 20'))
       and "결과 글자 복사" in segment("function arrowResultHtml(result)")
       and "arrowCopyText(result)" in segment("function backtestCopyText(result)")
       and "arrowResultHtml(result)" in segment("function backtestResultHtml(result)"),
@@ -446,11 +451,11 @@ print(f"   화살표 자가점검 수치: {_arrow_detail}")
 
 
 # 12) 화살표 눌림 재진입 백테스트 탭
-check("12a. 화살표 눌림 재진입 탭·기본값·판정 기준·복사 버튼·쉬운 규칙 설명",
+check("12a. 200선 돌파 눌림 탭·기본값·판정 기준·복사 버튼·쉬운 규칙 설명",
       all(x in SRC for x in (
-          "화살표 눌림 재진입", "['arrowPullback','화살표 눌림 재진입']",
+          "200선 돌파 눌림", "['arrowPullback','200선 돌파 눌림']",
           "돌파 직후 바로 추격하지 않고, 눌렸다가 다시 방향으로 마감할 때만 들어갑니다",
-          "12봉 안에", "18봉 안에", "EMA20+0.5×ATR", "EMA20-0.5×ATR",
+          "12봉 안에", "18봉 안에", "EMA20+0.5×ATR", "EMA${short}-0.5×ATR",
           "종가>직전 봉 고가", "종가<직전 봉 저가",
           "눌림 구간(터치 봉~확인 봉) 극값 바깥 0.5×ATR",
           "function arrowPullbackCopyText(result)",
@@ -460,7 +465,7 @@ check("12a. 화살표 눌림 재진입 탭·기본값·판정 기준·복사 버
           "ARROW_PULLBACK_RESUME_BARS = 18",
           '"pullbackCount"', '"resumeConfirmedCount"',
           '"invalidatedCount"', '"noPullbackCount"', '"noResumeCount"',
-          'params.get("mode") in ("arrow", "arrowPullback")'))
+          'params.get("mode") in ("arrow", "arrowPullback",'))
       and "결과 글자 복사" in segment("function arrowPullbackResultHtml(result)")
       and "판정 체크리스트 (기준은 결과를 보기 전에 고정)" in segment(
           "function arrowPullbackResultHtml(result)")
@@ -543,6 +548,164 @@ check("12b. 화살표 눌림 재진입 신호 자가점검 (롱·숏 눌림 재�
       "바로 가면·EMA200 반대 마감·재개 확인 미충족 무신호)",
       _pb_ok, _pb_detail)
 print(f"   화살표 눌림 재진입 자가점검 수치: {_pb_detail}")
+
+# 13) 화살표 눌림 재진입 롱만 실전 후보 (2026-12-28 검증 통과)
+check("13a. 화살표 눌림 롱만 배지·탭·좋은 종목 그룹·가이드·기록",
+      all(x in SRC for x in (
+          "def arrow_pullback_live_candidate(candles):",
+          "ARROW_PULLBACK_LIVE_BARS = 560",
+          "arrow_pullback_live_candidate(c4h_all)",
+          '"arrowPullbackRows": arrow_pullback_rows',
+          "arrow_pullback:['화살표 눌림','var(--arrow)','#fff']",
+          "mode==='arrow_pullback'?'검증됨'",
+          "실전 후보 (롱만 · 숏 제외)",
+          "화살표 눌림 (롱만)",
+          "진입자리 좋은 종목 ${goodCount}종목만 전체 카드로 표시",
+          "232건", "+0.068R", "96건 +0.198R", "136건 -0.024R",
+          "숏은 실전에서 제외",
+          '"mode": "arrow_pullback"',
+          '"backtestR": 0.198',
+          'if row.get("dir") != "long":',
+          "if(!row||row.dir!=='long')return '';",
+          "scan.arrowPullbackRows.filter(r=>r.dir==='long')"))
+      and "passModeBadge('arrow_pullback')" in arrow_card
+      and "verifiedLabel('arrow_pullback')" in arrow_card
+      and "patternBadgesHtml(row,dir)" in arrow_card
+      and "sizingBox(row,row.entry,row.stop,row.tp2" in arrow_card
+      and "arrowPullbackCard(row,primary.length+i+1)" in SRC,
+      "분홍 화살표 눌림 배지+검증됨 라벨, 좋은 종목 그룹 포함, "
+      "가이드 검증 숫자(롱 96건 +0.198R·숏 제외), 롱 전용 가드, "
+      "가상 기록 mode=arrow_pullback이 있어야 함")
+
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _live_sc
+
+    def _live_bars(specs):
+        out = [{"start": i * _live_sc.BAR_4H_MS, "open": 100.0,
+                "high": 100.3, "low": 99.7, "close": 100.0,
+                "volume": 1000.0} for i in range(520)]
+        for o, h, l, c in specs:
+            out.append({"start": len(out) * _live_sc.BAR_4H_MS,
+                        "open": o, "high": h, "low": l, "close": c,
+                        "volume": 1000.0})
+        return out
+
+    _specs = [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
+              (101, 101.1, 100.2, 100.6), (100.6, 101.6, 100.5, 101.5)]
+    _mirror = [(200 - o, 200 - l, 200 - h, 200 - c)
+               for o, h, l, c in _specs]
+    _wide = [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
+             (101, 101.1, 98.5, 100.6), (100.6, 101.6, 100.5, 101.5)]
+    _live_long = _live_sc.arrow_pullback_live_candidate(_live_bars(_specs))
+    _live_short = _live_sc.arrow_pullback_live_candidate(_live_bars(_mirror))
+    _live_old = _live_sc.arrow_pullback_live_candidate(
+        _live_bars(_specs + [(101.5, 101.7, 101.3, 101.5)] * 3))
+    _live_wide = _live_sc.arrow_pullback_live_candidate(_live_bars(_wide))
+    _norm_long = _live_sc._paper_normalize_import({
+        "symbol": "TESTUSDT", "dir": "long", "mode": "arrow_pullback",
+        "entryTime": 1000, "entry": 100, "stop": 95,
+        "exitMode": "half1r", "status": "open"})
+    _norm_short = _live_sc._paper_normalize_import({
+        "symbol": "TESTUSDT", "dir": "short", "mode": "arrow_pullback",
+        "entryTime": 1000, "entry": 100, "stop": 105,
+        "exitMode": "half1r", "status": "open"})
+    _live_ok = (
+        _live_long is not None and _live_long["dir"] == 1
+        and _live_long["entry"] == 101.5
+        and _live_long["tp1"] > _live_long["entry"]
+        and _live_long["tp2"] > _live_long["tp1"]
+        and _live_short is None and _live_old is None
+        and _live_wide is None
+        and _norm_long is not None
+        and _norm_long["mode"] == "arrow_pullback"
+        and _norm_short is None)
+    _live_detail = (f"롱={_live_long} 숏={_live_short} "
+                    f"오래된신호={_live_old} 손절폭초과={_live_wide} "
+                    f"기록롱={bool(_norm_long)} 기록숏={_norm_short}")
+except Exception as exc:
+    _live_ok = False
+    _live_detail = f"화살표 눌림 롱만 자가점검 예외: {exc}"
+check("13b. 화살표 눌림 롱만 자가점검 (롱 표시, 숏·오래된 신호·"
+      "손절폭 범위 밖 미표시, 숏 기록 거부)", _live_ok, _live_detail)
+print(f"   화살표 눌림 롱만 자가점검 수치: {_live_detail}")
+
+# 14) 20선·60선·200선 돌파 눌림 백테스트 탭 (60/20은 백테스트 전용)
+check("14a. 200/60/20선 돌파 눌림 탭·설명·판정·복사·실전 제외",
+      all(x in SRC for x in (
+          "['arrowPullback','200선 돌파 눌림']",
+          "['arrowPullback60','60선 돌파 눌림 (백테스트 전용)']",
+          "['arrowPullback20','20선 돌파 눌림 (백테스트 전용)']",
+          "ARROW_PULLBACK_LINES = {200: 20, 60: 20, 20: 10}",
+          "function arrowPullbackDescHtml(base,short)",
+          "arrowPullbackDescHtml(200,20)",
+          "arrowPullbackDescHtml(60,20)",
+          "arrowPullbackDescHtml(20,10)",
+          "60선·20선은 검증 통과 전에는 실전 카드에 나오지 않습니다",
+          "백테스트 전용입니다 — 판정 기준을 통과하기 전에는 실전 카드에 나오지 않습니다",
+          "result.mode.startsWith('arrowPullback')",
+          '"arrowPullback60", "arrowPullback20"',
+          "base_period=base_period, short_period=short_period"))
+      and "결과 글자 복사" in segment(
+          "function arrowPullbackResultHtml(result)")
+      and "판정 체크리스트 (기준은 결과를 보기 전에 고정)" in segment(
+          "function arrowPullbackResultHtml(result)")
+      and "equityHtml(result)" in segment(
+          "function arrowPullbackResultHtml(result)")
+      and "롱 / 숏 분해" in segment(
+          "function arrowPullbackResultHtml(result)"),
+      "200/60/20선 탭 이름, 선별 규칙 설명, 판정 체크리스트·누적 "
+      "그래프·롱/숏 분해·글자 복사, 60/20 백테스트 전용 문구가 "
+      "있어야 함")
+
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _line_sc
+
+    def _line_bars(specs):
+        out = [{"start": i * _line_sc.BAR_4H_MS, "open": 100.0,
+                "high": 100.3, "low": 99.7, "close": 100.0,
+                "volume": 1000.0} for i in range(520)]
+        for o, h, l, c in specs:
+            out.append({"start": len(out) * _line_sc.BAR_4H_MS,
+                        "open": o, "high": h, "low": l, "close": c,
+                        "volume": 1000.0})
+        return out
+
+    _lspecs = [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
+               (101, 101.1, 100.2, 100.6),
+               (100.6, 101.6, 100.5, 101.5)]
+    _lmirror = [(200 - o, 200 - l, 200 - h, 200 - c)
+                for o, h, l, c in _lspecs]
+    _line_results = {}
+    for _base, _short in ((200, 20), (60, 20), (20, 10)):
+        _line_results[_base] = (
+            _line_sc.arrow_pullback_signals(
+                _line_bars(_lspecs), base_period=_base,
+                short_period=_short),
+            _line_sc.arrow_pullback_signals(
+                _line_bars(_lmirror), base_period=_base,
+                short_period=_short))
+    _default200 = _line_sc.arrow_pullback_signals(_line_bars(_lspecs))
+    _line_ok = all(
+        len(v[0]["signals"]) == 1 and v[0]["signals"][0]["dir"] == 1
+        and v[0]["signals"][0]["idx"] == 523
+        and v[0]["signals"][0]["widthOk"]
+        and len(v[1]["signals"]) == 1
+        and v[1]["signals"][0]["dir"] == -1
+        for v in _line_results.values())
+    _line_ok = _line_ok and (
+        _default200["signals"] == _line_results[200][0]["signals"])
+    _line_detail = "; ".join(
+        f"{b}선 롱={v[0]['signals']} 숏={v[1]['signals']}"
+        for b, v in _line_results.items())
+except Exception as exc:
+    _line_ok = False
+    _line_detail = f"돌파 눌림 선별 자가점검 예외: {exc}"
+check("14b. 돌파 눌림 선별 자가점검 (200/60/20선 롱·숏 신호, "
+      "200선 기본값 기존 규칙과 동일)", _line_ok, _line_detail)
+print(f"   돌파 눌림 선별 자가점검 수치: {_line_detail}")
+
 
 failed = 0
 for name, ok, detail in checks:
