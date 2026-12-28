@@ -82,10 +82,10 @@ check("5. 가상 기록/성적표 (paper_trades.json, 내보내기/가져오기)
       "paper_trades.json" in SRC and "가상 진입 성적표" in SRC
       and "기록 내보내기" in SRC and "기록 가져오기" in SRC)
 
-# 6) 백테스트 글자 복사 (3개 모드 모두)
-check("6. 백테스트 결과 글자 복사 (3개 모드)",
-      SRC.count("결과 글자 복사") >= 3 and "backtestCopyText" in SRC,
-      f"'결과 글자 복사' 버튼 {SRC.count('결과 글자 복사')}개 (3개 이상 필요)")
+# 6) 백테스트 글자 복사 (4개 모드 모두)
+check("6. 백테스트 결과 글자 복사 (4개 모드)",
+      SRC.count("결과 글자 복사") >= 4 and "backtestCopyText" in SRC,
+      f"'결과 글자 복사' 버튼 {SRC.count('결과 글자 복사')}개 (4개 이상 필요)")
 
 # 7) 캔들 패턴 배지 (추세·눌림·돌파 카드 + 오늘의 1등, 아이콘 범례)
 pattern_names = ("핀바", "눌림스파이크로우", "더블바텀", "상승플래그돌파",
@@ -364,13 +364,84 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499", "pullback_scan_candidate(c4h[-220:]",
           "structure_scan_candidate(c4h[-220:]"))
-      and 'SCANNER_VERSION = "2026.12.24.35"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.36"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
       and SRC.count("self._local_origin_ok()") >= 2
       and "모든 POST 엔드포인트에 출처 검사" in SRC,
       "do_POST 전체에 출처 검사가 있어야 함")
+
+# 11) 화살표 자리 (EMA200 돌파) 백테스트 탭
+check("11a. 화살표 탭·기본값·판정 기준·복사 버튼·쉬운 규칙 설명",
+      all(x in SRC for x in (
+          "화살표 자리 (EMA200 돌파)", "['arrow','화살표 자리 (EMA200 돌파)']",
+          "function setBtMode(v)", "bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02",
+          "캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다",
+          "캔들 돌파만으로는 신호를 만들지 않습니다",
+          "판정 체크리스트 (기준은 결과를 보기 전에 고정)",
+          "거래 30건 이상 + 전체·전반·후반·비용 2배 기대값이 모두 플러스면 통과, 하나라도 아니면 실전 후보 아님",
+          "function verdictOfArrow(result)", "function arrowCopyText(result)",
+          "function arrowResultHtml(result)", "생존편향 경고",
+          "추세강도 15~17.9/30", "추세강도 18~23.9/30", "추세강도 24+/30",
+          "ARROW_TREND_MIN = 15", "ARROW_WARMUP_BARS = 510",
+          'mode not in ("trend", "pullback", "structure", "arrow")',
+          '365 if mode == "arrow" else 180', '30 if mode == "arrow" else 20'))
+      and "결과 글자 복사" in segment("function arrowResultHtml(result)")
+      and "arrowCopyText(result)" in segment("function backtestCopyText(result)")
+      and "arrowResultHtml(result)" in segment("function backtestResultHtml(result)"),
+      "화살표 모드 선택·기본값(365일/상위30/수수료·슬리피지)·사전 고정 판정 "
+      "기준·판정 체크리스트·결과 글자 복사·생존편향·쉬운 규칙 설명이 있어야 함")
+
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _arrow_sc
+
+    def _arrow_bars(closes, opens=None):
+        out = []
+        for i, c in enumerate(closes):
+            o = opens[i] if opens else (closes[i - 1] if i else c)
+            out.append({"start": i * _arrow_sc.BAR_4H_MS, "open": o,
+                        "high": max(o, c) + 1.0, "low": min(o, c) - 1.0,
+                        "close": c, "volume": 1000.0})
+        return out
+
+    _long_c = [100.0] * 520 + [101.0] * 10
+    _long = _arrow_sc.arrow_signals(_arrow_bars(_long_c))
+    _short = _arrow_sc.arrow_signals(_arrow_bars([100.0] * 520 + [99.0] * 10))
+    _no_cross_c = ([100.0] * 500 + [100 - 0.5 * i for i in range(1, 21)]
+                   + [100.5] * 8)
+    _no_cross = _arrow_sc.arrow_signals(_arrow_bars(_no_cross_c))
+    _next_open = _arrow_sc.arrow_signals(_arrow_bars(
+        _long_c, [100.0] * 520 + [100.0, 99.0] + [101.0] * 8))
+    _orig_trend = _arrow_sc.arrow_trend_strength
+    try:
+        _arrow_sc.arrow_trend_strength = lambda candles, idx, direction: 14.9
+        _weak = _arrow_sc.arrow_signals(_arrow_bars(_long_c))
+    finally:
+        _arrow_sc.arrow_trend_strength = _orig_trend
+    _roll = _arrow_sc._rolling_window_ema(_long_c, 200)
+    _exact = _arrow_sc.ema_series(_long_c[21:521], 200)[-1]
+    _arrow_ok = (
+        len(_long["signals"]) == 1 and _long["signals"][0]["dir"] == 1
+        and _long["signals"][0]["trend"] >= 15
+        and len(_short["signals"]) == 1 and _short["signals"][0]["dir"] == -1
+        and not _no_cross["signals"] and _no_cross["setupCount"] >= 1
+        and _no_cross["confirmedCount"] == 0
+        and not _next_open["signals"]
+        and _next_open["nextOpenExcluded"] == 1
+        and not _weak["signals"] and _weak["trendExcluded"] == 1
+        and abs(_roll[520] - _exact) < 1e-9)
+    _arrow_detail = (f"롱={_long['signals']} 숏={_short['signals']} "
+                     f"EMA20미돌파={_no_cross} 다음봉시가실패={_next_open} "
+                     f"추세강도14.9={_weak}")
+except Exception as exc:
+    _arrow_ok = False
+    _arrow_detail = f"화살표 자가점검 예외: {exc}"
+check("11b. 화살표 신호 자가점검 (롱·숏 대칭, EMA20 미돌파·다음 봉 시가 "
+      "실패·추세강도 15/30 미만 무신호, EMA200 500봉 창 일치)",
+      _arrow_ok, _arrow_detail)
+print(f"   화살표 자가점검 수치: {_arrow_detail}")
 
 failed = 0
 for name, ok, detail in checks:
