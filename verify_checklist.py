@@ -241,6 +241,55 @@ check("8d. 실시간 계산 자가점검 (마감 50점대→실시간 60점대 �
       "과열 제외, 둘 다 유효 판정)", _live_ok, _live_detail)
 print(f"   실시간 자가점검 수치: {_live_detail}")
 
+# 9) 시장 종합 분석 (맨 위, 표시 전용, 실패 항목만 제외)
+check("9a. 시장 종합 카드 맨 위 + 항목·출처·표시 전용 문구",
+      all(x in SRC for x in (
+          "build_market_summary", "fetch_market_external",
+          "api.coingecko.com/api/v3/global",
+          "api.alternative.me/fng/?limit=1",
+          "오늘 시장", "BTC 도미넌스", "토탈 시총", "공포·탐욕 지수",
+          "알트 상승 비율", "변동성", "쉬는 날",
+          "종목 점수·오늘의 1등 선정에는 들어가지 않아요",
+          "검증된 진입 규칙이 아닙니다"))
+      and 0 <= SRC.find("${scan?marketSummaryHtml():''}")
+      < SRC.find("${scan?btcBannerHtml():''}")
+      and "function marketSummaryHtml()" in SRC,
+      "시장 종합 카드가 BTC 배너보다 먼저, 항목과 표시 전용 문구가 있어야 함")
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _ms
+    _rows = [{"symbol": "BTCUSDT", "change24h": 2.0, "atrPct": 1.5,
+              "turnover24h": 1e9}] + [
+        {"symbol": f"ALT{i}USDT", "change24h": 1.0 if i < 7 else -1.0,
+         "atrPct": 1.8, "turnover24h": 1e8} for i in range(10)]
+    _ext = {"global": {"totalMarketCapUsd": 3.2e12,
+                       "totalVolumeUsd": 1.5e11,
+                       "dominancePct": 57.0, "totalChange24h": 2.5},
+            "fearGreed": {"value": 62, "classification": "Greed"}}
+    _long = _ms.build_market_summary(_rows, {"kind": "up"}, 2.0, _ext)
+    _missing = _ms.build_market_summary(
+        _rows, {"kind": "down"}, -2.0, {"global": None, "fearGreed": None})
+    _wild_rows = [dict(r, atrPct=4.0) for r in _rows]
+    _rest = _ms.build_market_summary(_wild_rows, {"kind": "up"}, 2.0, _ext)
+    _ms_ok = (_long["verdict"] == "long" and _long["altUpRatio"] == 70.0
+              and _long["dominanceDeltaPp"] is not None
+              and _long["fearGreed"] == 62
+              and _missing["dominancePct"] is None
+              and _missing["fearGreed"] is None
+              and _missing["volumeSource"] == "scan"
+              and _rest["verdict"] == "rest")
+    _ms_detail = (f"롱={_long['headline']} 점수={_long['score']} "
+                  f"도미넌스변화={_long['dominanceDeltaPp']} "
+                  f"누락시 도미넌스={_missing['dominancePct']} "
+                  f"거래량출처={_missing['volumeSource']} "
+                  f"고변동={_rest['headline']}")
+except Exception as exc:
+    _ms_ok = False
+    _ms_detail = f"시장 종합 자가점검 예외: {exc}"
+check("9b. 시장 종합 자가점검 (롱 판정·누락 항목 제외·고변동 쉬는 날)",
+      _ms_ok, _ms_detail)
+print(f"   시장 종합 자가점검 수치: {_ms_detail}")
+
 failed = 0
 for name, ok, detail in checks:
     print(("✓ " if ok else "✗ ") + name + ("" if ok else f"  <- {detail}"))
