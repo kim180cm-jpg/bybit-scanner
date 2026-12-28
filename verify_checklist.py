@@ -51,14 +51,17 @@ trend = segment("function rowCard(")
 check("2b. 추세 카드 미니차트 항상 표시",
       "miniChartDetails(row.chart,row.chart1d" in trend,
       "rowCard 본문에 miniChartDetails 호출이 있어야 함 (상세 펼침 안만이면 실패)")
-pull = segment("function pullbackCard(")
-check("2c. 눌림목 카드 미니차트",
-      "miniChartDetails(row.chart,row.chart1d" in pull)
-struct = segment("function structureCard(")
-check("2d. 구조전환 카드 미니차트",
-      "miniChartDetails(row.chart,row.chart1d" in struct)
+check("2c. 60/20선 돌파 눌림 배지·전용 탭 (삭제 매매법 카드 없음)",
+      "arrow_pullback60:['60선돌파후 눌림','var(--line60)','#fff']" in SRC
+      and "arrow_pullback20:['20선돌파후 눌림','var(--line20)','#fff']" in SRC
+      and "scanTab='arrowPullback60'" in SRC
+      and "scanTab='arrowPullback20'" in SRC
+      and "function pullbackCard(" not in SRC
+      and "function structureCard(" not in SRC,
+      "60선돌파후 눌림·20선돌파후 눌림 배지와 전용 탭이 있고 "
+      "삭제된 눌림목·구조전환 카드 함수가 없어야 함")
 arrow_card = segment("function arrowPullbackCard(")
-check("2f. 화살표 눌림 카드 미니차트",
+check("2f. 돌파 눌림(200/60/20선) 카드 미니차트",
       "miniChartDetails(row.chart,row.chart1d" in arrow_card
       and "<details" not in arrow_card)
 check("2e. EMA20/50/200 + 진입/손절선만",
@@ -86,8 +89,8 @@ check("5. 가상 기록/성적표 (paper_trades.json, 내보내기/가져오기)
       "paper_trades.json" in SRC and "가상 진입 성적표" in SRC
       and "기록 내보내기" in SRC and "기록 가져오기" in SRC)
 
-# 6) 백테스트 글자 복사 (5개 모드 모두)
-check("6. 백테스트 결과 글자 복사 (7개 모드)",
+# 6) 백테스트 글자 복사 (추세·화살표 자리·200/60/20선 돌파 눌림)
+check("6. 백테스트 결과 글자 복사 (추세·화살표·돌파 눌림)",
       SRC.count("결과 글자 복사") >= 5 and "backtestCopyText" in SRC,
       f"'결과 글자 복사' 버튼 {SRC.count('결과 글자 복사')}개 (5개 이상 필요)")
 
@@ -96,15 +99,14 @@ pattern_names = ("핀바", "눌림스파이크로우", "더블바텀", "상승�
                  "상승쐐기돌파", "역헤드앤숄더", "윗꼬리핀바", "음봉장악형",
                  "흑삼병", "윗꼬리연발", "역V자", "더블탑",
                  "디센딩트라이앵글돌파")
-check("7a. 패턴 배지 5개 카드 + 오늘의 1등 (아이콘 13종·반대 경고)",
+check("7a. 패턴 배지 추세·돌파 눌림 카드 + 오늘의 1등 (아이콘 13종·반대 경고)",
       all("patternBadgesHtml(row,dir)" in segment(f"function {fn}(")
-          for fn in ("rowCard", "pullbackCard", "structureCard",
-                     "arrowPullbackCard", "todayTopPickHtml"))
+          for fn in ("rowCard", "arrowPullbackCard", "todayTopPickHtml"))
       and "PATTERN_ICON_PATHS" in SRC and "<svg viewBox=" in SRC
       and all(f"'{n}'" in SRC for n in pattern_names)
       and "패턴 겹침" in SRC and "참고 경고 · 반대 패턴" in SRC
       and "진입 금지 아님" in SRC,
-      "네 카드와 1등 카드에 patternBadgesHtml 호출, 아이콘 13종, 반대 패턴 참고 경고가 있어야 함")
+      "추세·돌파 눌림 카드와 1등 카드에 patternBadgesHtml 호출, 아이콘 13종, 반대 패턴 참고 경고가 있어야 함")
 check("7b. 오늘의 1등 선정 순서 (6체크 → 패턴 겹침 → 선정점수 → 거래대금)",
       "b.passCount-a.passCount||b.patternOverlap-a.patternOverlap"
       "||b.rankScore-a.rankScore||b.item.row.turnover24h" in SRC
@@ -115,7 +117,7 @@ check("7c. 가이드 패턴 설명·검증 수치·아이콘 범례",
       "patternLegendHtml()" in guide and "564건" in guide
       and "+0.134R" in guide and "866건" in guide and "+0.079R" in guide
       and "금색 추세 후보 기준" in guide and "참고 표시" in guide,
-      "가이드에 패턴 검증 수치와 아이콘 범례, 눌림/돌파 참고 표시 명시가 있어야 함")
+      "가이드에 패턴 검증 수치와 아이콘 범례, 돌파 눌림 참고 표시 명시가 있어야 함")
 
 
 def _synthetic(last_bars):
@@ -366,9 +368,8 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "525600/(row.fundingIntervalMin||480)", "fundingAnnual<=30",
           "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
-          "idx - 499", "pullback_scan_candidate(c4h[-220:]",
-          "structure_scan_candidate(c4h[-220:]"))
-      and 'SCANNER_VERSION = "2026.12.24.38"' in SRC,
+          "idx - 499"))
+      and 'SCANNER_VERSION = "2026.12.24.39"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -389,7 +390,7 @@ check("11a. 화살표 탭·기본값·판정 기준·복사 버튼·쉬운 규�
           "function arrowResultHtml(result)", "생존편향 경고",
           "추세강도 15~17.9/30", "추세강도 18~23.9/30", "추세강도 24+/30",
           "ARROW_TREND_MIN = 15", "ARROW_WARMUP_BARS = 510",
-          'mode not in ("trend", "pullback", "structure", "arrow", "arrowPullback",',
+          'mode not in ("trend", "arrow", "arrowPullback",',
           '"arrowPullback60", "arrowPullback20")',
           '365 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 180',
           '30 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 20'))
@@ -554,22 +555,22 @@ check("13a. 화살표 눌림 롱만 배지·탭·좋은 종목 그룹·가이드
       all(x in SRC for x in (
           "def arrow_pullback_live_candidate(candles):",
           "ARROW_PULLBACK_LIVE_BARS = 560",
-          "arrow_pullback_live_candidate(c4h_all)",
+          "breakout_pullback_live_candidates(c4h_all, 200)",
           '"arrowPullbackRows": arrow_pullback_rows',
           "arrow_pullback:['화살표 눌림','var(--arrow)','#fff']",
-          "mode==='arrow_pullback'?'검증됨'",
+          "['arrow_pullback','arrow_pullback60','arrow_pullback20'].includes(mode)?'검증됨'",
           "실전 후보 (롱만 · 숏 제외)",
           "화살표 눌림 (롱만)",
           "진입자리 좋은 종목 ${goodCount}종목만 전체 카드로 표시",
           "232건", "+0.068R", "96건 +0.198R", "136건 -0.024R",
-          "숏은 실전에서 제외",
+          "숏은 제외하고 롱만 표시합니다",
           '"mode": "arrow_pullback"',
           '"backtestR": 0.198',
-          'if row.get("dir") != "long":',
-          "if(!row||row.dir!=='long')return '';",
-          "scan.arrowPullbackRows.filter(r=>r.dir==='long')"))
-      and "passModeBadge('arrow_pullback')" in arrow_card
-      and "verifiedLabel('arrow_pullback')" in arrow_card
+          "direction not in meta[\"dirs\"]",
+          "const breakoutMetaOf=row=>",
+          "arrowPullbackRows(200)"))
+      and "passModeBadge(meta.mode)" in arrow_card
+      and "verifiedLabel(meta.mode)" in arrow_card
       and "patternBadgesHtml(row,dir)" in arrow_card
       and "sizingBox(row,row.entry,row.stop,row.tp2" in arrow_card
       and "arrowPullbackCard(row,primary.length+i+1)" in SRC,
@@ -630,22 +631,34 @@ check("13b. 화살표 눌림 롱만 자가점검 (롱 표시, 숏·오래된 신
       "손절폭 범위 밖 미표시, 숏 기록 거부)", _live_ok, _live_detail)
 print(f"   화살표 눌림 롱만 자가점검 수치: {_live_detail}")
 
-# 14) 20선·60선·200선 돌파 눌림 백테스트 탭 (60/20은 백테스트 전용)
-check("14a. 200/60/20선 돌파 눌림 탭·설명·판정·복사·실전 제외",
+# 14) 60선·20선 돌파 눌림 실전 후보 + 백테스트 탭 (2026-12-28 검증 통과)
+check("14a. 60/20선 배지·탭·좋은 종목 그룹·가이드·기록·백테스트",
       all(x in SRC for x in (
           "['arrowPullback','200선 돌파 눌림']",
-          "['arrowPullback60','60선 돌파 눌림 (백테스트 전용)']",
-          "['arrowPullback20','20선 돌파 눌림 (백테스트 전용)']",
+          "['arrowPullback60','60선 돌파 눌림']",
+          "['arrowPullback20','20선 돌파 눌림']",
           "ARROW_PULLBACK_LINES = {200: 20, 60: 20, 20: 10}",
+          "def breakout_pullback_live_candidates(candles, base_period):",
+          "breakout_pullback_live_candidates(c4h_all, 60)",
+          "breakout_pullback_live_candidates(c4h_all, 20)",
+          '"badge": "60선돌파후 눌림"',
+          '"badge": "20선돌파후 눌림"',
+          "arrow_pullback60:['60선돌파후 눌림','var(--line60)','#fff']",
+          "arrow_pullback20:['20선돌파후 눌림','var(--line20)','#fff']",
+          "566건 +0.099R", "롱 +0.143R", "숏 +0.073R",
+          "904건 +0.067R", "롱 +0.064R", "숏 +0.069R",
+          '"mode": "arrow_pullback60"', '"mode": "arrow_pullback20"',
+          '"backtestR": 0.099', '"backtestR": 0.067',
           "function arrowPullbackDescHtml(base,short)",
           "arrowPullbackDescHtml(200,20)",
           "arrowPullbackDescHtml(60,20)",
           "arrowPullbackDescHtml(20,10)",
-          "60선·20선은 검증 통과 전에는 실전 카드에 나오지 않습니다",
-          "백테스트 전용입니다 — 판정 기준을 통과하기 전에는 실전 카드에 나오지 않습니다",
           "result.mode.startsWith('arrowPullback')",
           '"arrowPullback60", "arrowPullback20"',
           "base_period=base_period, short_period=short_period"))
+      and "60선 돌파 눌림 (백테스트 전용)" not in SRC
+      and "20선 돌파 눌림 (백테스트 전용)" not in SRC
+      and "검증 통과 전에는 실전 카드에 나오지 않습니다" not in SRC
       and "결과 글자 복사" in segment(
           "function arrowPullbackResultHtml(result)")
       and "판정 체크리스트 (기준은 결과를 보기 전에 고정)" in segment(
@@ -654,9 +667,10 @@ check("14a. 200/60/20선 돌파 눌림 탭·설명·판정·복사·실전 제�
           "function arrowPullbackResultHtml(result)")
       and "롱 / 숏 분해" in segment(
           "function arrowPullbackResultHtml(result)"),
-      "200/60/20선 탭 이름, 선별 규칙 설명, 판정 체크리스트·누적 "
-      "그래프·롱/숏 분해·글자 복사, 60/20 백테스트 전용 문구가 "
-      "있어야 함")
+      "60선돌파후 눌림·20선돌파후 눌림 배지+검증됨, 전용 탭, "
+      "가이드 검증 숫자(566건 +0.099R·904건 +0.067R), 가상 기록 "
+      "mode=arrow_pullback60/20, 백테스트 탭 유지, 옛 백테스트 전용 "
+      "문구가 없어야 함")
 
 try:
     sys.path.insert(0, HERE)
@@ -696,15 +710,165 @@ try:
         for v in _line_results.values())
     _line_ok = _line_ok and (
         _default200["signals"] == _line_results[200][0]["signals"])
+    # 실전 후보: 200선 롱만, 60/20선 롱·숏 둘 다, 오래된 신호·손절폭 밖 숨김
+    _wide = [(100, 101.3, 99.9, 101), (101, 101.3, 100.9, 101),
+             (101, 101.1, 98.5, 100.6), (100.6, 101.6, 100.5, 101.5)]
+    _wide_m = [(200 - o, 200 - l, 200 - h, 200 - c)
+               for o, h, l, c in _wide]
+    _old = _lspecs + [(101.5, 101.7, 101.3, 101.5)] * 3
+    for _base in (200, 60, 20):
+        _lo = _line_sc.breakout_pullback_live_candidates(
+            _line_bars(_lspecs), _base)
+        _sh = _line_sc.breakout_pullback_live_candidates(
+            _line_bars(_lmirror), _base)
+        _line_ok = _line_ok and len(_lo) == 1 and _lo[0]["dir"] == 1
+        _line_ok = _line_ok and (
+            _sh == [] if _base == 200
+            else len(_sh) == 1 and _sh[0]["dir"] == -1
+            and _sh[0]["tp2"] < _sh[0]["tp1"] < _sh[0]["entry"]
+            < _sh[0]["stop"])
+        _line_ok = _line_ok and not _line_sc.breakout_pullback_live_candidates(
+            _line_bars(_old), _base)
+        _line_ok = _line_ok and not _line_sc.breakout_pullback_live_candidates(
+            _line_bars(_wide), _base)
+        _line_ok = _line_ok and not _line_sc.breakout_pullback_live_candidates(
+            _line_bars(_wide_m), _base)
+    _line_ok = _line_ok and (
+        _line_sc.breakout_pullback_live_candidates(
+            _line_bars(_lspecs), 60)[0]["badge"] == "60선돌파후 눌림"
+        and _line_sc.breakout_pullback_live_candidates(
+            _line_bars(_lspecs), 20)[0]["badge"] == "20선돌파후 눌림")
     _line_detail = "; ".join(
         f"{b}선 롱={v[0]['signals']} 숏={v[1]['signals']}"
         for b, v in _line_results.items())
 except Exception as exc:
     _line_ok = False
     _line_detail = f"돌파 눌림 선별 자가점검 예외: {exc}"
-check("14b. 돌파 눌림 선별 자가점검 (200/60/20선 롱·숏 신호, "
-      "200선 기본값 기존 규칙과 동일)", _line_ok, _line_detail)
+check("14b. 돌파 눌림 선별 자가점검 (200선 롱만·60/20선 롱숏 실전, "
+      "오래된 신호·손절폭 밖 숨김, 200선 기본값 기존 규칙과 동일)",
+      _line_ok, _line_detail)
 print(f"   돌파 눌림 선별 자가점검 수치: {_line_detail}")
+
+
+# 15) 눌림목·구조전환 삭제 + 기존 기록 보존 (2026-12-28 결정)
+check("15a. 삭제 매매법 실전/백테스트 제거 + 매매법 목록 갱신",
+      all(x not in SRC for x in (
+          "pullbackRows", "structureRows", "scanTab==='pullback'",
+          "scanTab==='structure'", "bt.mode==='pullback'",
+          "bt.mode==='structure'", "['pullback','눌림목",
+          "['structure','구조전환", "function pullbackCard(",
+          "function structureCard(", "def pullback_scan_candidate(",
+          "def structure_scan_candidate(",
+          "def _pullback_backtest_result(",
+          "def _structure_backtest_result("))
+      and all(x in SRC for x in (
+          "추세 (금색 60–69점)", "200선 화살표 눌림 (롱만)",
+          "60선돌파후 눌림", "20선돌파후 눌림",
+          "눌림목 (기존 기록)", "구조전환 (기존 기록)",
+          '"pullback", "structure"')),
+      "눌림목·구조전환 카드/탭/필터/백테스트/신규 기록 참조가 없고, "
+      "매매법 목록은 추세/200선 화살표 눌림(롱만)/60선돌파후 눌림/"
+      "20선돌파후 눌림이며 기존 기록 라벨이 남아 있어야 함")
+
+try:
+    import json as _json
+    import os as _os
+    import tempfile as _tempfile
+    sys.path.insert(0, HERE)
+    import scanner as _del_sc
+    _tmpdir = _tempfile.mkdtemp()
+    _old_paper_file = _del_sc.PAPER_FILE
+    _del_sc.PAPER_FILE = _os.path.join(_tmpdir, "paper_trades.json")
+    try:
+        _existing = [
+            {"id": "old-pb", "mode": "pullback", "symbol": "AAAUSDT",
+             "base": "AAA", "dir": "long", "score": None, "grade": "A",
+             "trigger": "눌림목 재진입", "btcAlign": "순행",
+             "entryTime": 1000, "entry": 100, "stop": 95, "tp1": 105,
+             "tp2": 110, "risk": 5, "status": "open", "tp1Hit": False,
+             "exitMode": "half1r", "signalTime": 1000,
+             "entryBarStart": 2000, "exitTime": None, "exitPrice": None,
+             "reason": None, "netR": None},
+            {"id": "old-st", "mode": "structure", "symbol": "BBBUSDT",
+             "base": "BBB", "dir": "short", "score": None,
+             "kind": "continuation", "kindLabel": "추세 이어짐",
+             "checkScore": 4, "trigger": "구조전환 추세 이어짐",
+             "btcAlign": "순행", "entryTime": 1000, "entry": 100,
+             "stop": 105, "tp1": 95, "tp2": 90, "risk": 5,
+             "status": "closed", "tp1Hit": True, "exitMode": "half1r",
+             "signalTime": 1000, "entryBarStart": 2000,
+             "exitTime": 3000, "exitPrice": 90, "reason": "2R 익절",
+             "netR": 1.4}]
+
+        def _row(sym, mode, base, dirn, entry, stop):
+            _sign = 1 if dirn == "long" else -1
+            _risk = abs(entry - stop)
+            return {"symbol": sym, "base": sym[:-4], "mode": mode,
+                    "basePeriod": base, "dir": dirn, "entry": entry,
+                    "stop": stop, "tp1": entry + _sign * _risk,
+                    "tp2": entry + 2 * _sign * _risk, "trend": 20.0,
+                    "signalTime": 5000}
+
+        with open(_del_sc.PAPER_FILE, "w", encoding="utf-8") as _f:
+            _json.dump({"version": 1, "trades": _existing}, _f)
+        _scan = {"asOf": "2026-12-28T13:00:00Z",
+                 "btcRegime": {"kind": "up"}, "rows": [],
+                 "pullbackRows": [_row("CCCUSDT", "pullback", 0,
+                                       "long", 100, 95)],
+                 "structureRows": [dict(
+                     _row("DDDUSDT", "structure", 0, "long", 100, 95),
+                     checkScore=4)],
+                 "arrowPullbackRows": [
+                     _row("EEEUSDT", "arrow_pullback", 200,
+                          "long", 101.5, 100.0),
+                     _row("FFFUSDT", "arrow_pullback", 200,
+                          "short", 98.5, 100.0),
+                     _row("GGGUSDT", "arrow_pullback60", 60,
+                          "short", 98.5, 100.0),
+                     _row("HHHUSDT", "arrow_pullback20", 20,
+                          "long", 101.5, 100.0)]}
+        _added = _del_sc.paper_record_scan(_scan)
+        with open(_del_sc.PAPER_FILE, encoding="utf-8") as _f:
+            _trades = _json.load(_f)["trades"]
+        _symbols = {t["symbol"] for t in _trades}
+        _report = _del_sc._paper_report({"trades": _trades})
+        _norm_pb = _del_sc._paper_normalize_import({
+            "symbol": "TESTUSDT", "dir": "long", "mode": "pullback",
+            "entryTime": 1000, "entry": 100, "stop": 95,
+            "exitMode": "half1r", "status": "open"})
+        _norm_60s = _del_sc._paper_normalize_import({
+            "symbol": "TESTUSDT", "dir": "short",
+            "mode": "arrow_pullback60", "entryTime": 1000,
+            "entry": 100, "stop": 105, "exitMode": "half1r",
+            "status": "open"})
+        _del_ok = (
+            _added == 3
+            and "CCCUSDT" not in _symbols and "DDDUSDT" not in _symbols
+            and "FFFUSDT" not in _symbols
+            and {"AAAUSDT", "BBBUSDT", "EEEUSDT", "GGGUSDT",
+                 "HHHUSDT"} <= _symbols
+            and any(c["label"] == "눌림목 (기존 기록)"
+                    for c in _report["compare"])
+            and any(c["label"] == "구조전환 (기존 기록)"
+                    and c["trades"] == 1 for c in _report["compare"])
+            and any(c["label"] == "60선돌파후 눌림"
+                    and c["backtestR"] == 0.099
+                    for c in _report["compare"])
+            and any(c["label"] == "20선돌파후 눌림"
+                    and c["backtestR"] == 0.067
+                    for c in _report["compare"])
+            and _norm_pb is not None and _norm_60s is not None
+            and _del_sc.paper_record_scan(_scan) == 0)
+        _del_detail = (f"추가={_added} 종목={sorted(_symbols)} "
+                       f"비교={[c['label'] for c in _report['compare']]}")
+    finally:
+        _del_sc.PAPER_FILE = _old_paper_file
+except Exception as exc:
+    _del_ok = False
+    _del_detail = f"삭제/보존 자가점검 예외: {exc}"
+check("15b. 삭제/보존 자가점검 (눌림·구조전환 신규 기록 없음, 기존 기록 "
+      "보존·집계, 60/20선 자동 기록, 200선 숏 거부)", _del_ok, _del_detail)
+print(f"   삭제/보존 자가점검 수치: {_del_detail}")
 
 
 failed = 0
