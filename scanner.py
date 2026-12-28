@@ -81,7 +81,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #     기존 눌림목·구조전환 가상 기록은 지우지 않고 원래 규칙대로
 #     판정·집계·가져오기를 유지한다 (paper_trades.json 보존).
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.39"
+SCANNER_VERSION = "2026.12.24.40"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -3445,55 +3445,108 @@ PAGE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>바이비트 선물 종목 스캐너 (파이썬 로컬)</title>
 <style>
-:root{color-scheme:light dark;--bg:#eef1f4;--surface:#fff;--surface2:#f4f6f8;--text:#14181d;--dim:#5d6874;--border:#dde3e9;--accent:#0a8a5f;--on-accent:#fff;--long:#0a8a5f;--short:#d92d3a;--warn:#b7791f;--entry:#0969da;--gold:#9a6b00;--gold-strong:#b8860b;--ema50:#6d28d9;--teal:#0f766e;--teal-strong:#0b5f57;--arrow:#be185d;--line60:#7c3aed;--line20:#0e7490}
-@media(prefers-color-scheme:dark){:root{--bg:#0b0e11;--surface:#151a1f;--surface2:#1b2129;--text:#e8ecef;--dim:#8a94a3;--border:#262e38;--accent:#16c784;--on-accent:#04150d;--long:#16c784;--short:#ea3943;--warn:#f0b90b;--entry:#58a6ff;--gold:#f5c542;--gold-strong:#f5c542;--ema50:#a78bfa;--teal:#2dd4bf;--teal-strong:#0f766e;--arrow:#db2777;--line60:#7c3aed;--line20:#0e7490}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif;font-size:15px}
-main{max-width:768px;margin:0 auto;padding:16px 16px 40px}
+/* v40 화면 리디자인 (표시 전용): 밝은 배경·흰 카드·둥근 모서리·넉넉한 여백.
+   겹침 방지 규칙: 모든 가로줄은 flex-wrap, 배지는 줄바꿈 허용, 표는 가로 스크롤
+   상자(.table-wrap), 차트는 너비 100% 반응형, 긴 글자·숫자는 overflow-wrap. */
+:root{color-scheme:light;--bg:#f4f6f8;--surface:#fff;--surface2:#eef2f5;--text:#14181d;--dim:#5d6874;--border:#dde3e9;--accent:#0a8a5f;--on-accent:#fff;--long:#0a8a5f;--short:#d92d3a;--warn:#b7791f;--entry:#0969da;--gold:#9a6b00;--gold-strong:#b8860b;--ema50:#6d28d9;--teal:#0f766e;--teal-strong:#0b5f57;--arrow:#be185d;--line60:#7c3aed;--line20:#0e7490;--shadow:0 2px 10px rgba(20,24,29,.07),0 1px 3px rgba(20,24,29,.05)}
+*{box-sizing:border-box}
+html,body{overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif;font-size:16px;line-height:1.55;overflow-wrap:break-word}
+main{max-width:880px;margin:0 auto;padding:20px 18px 48px;min-width:0}
+h1,h2,h3{line-height:1.3;overflow-wrap:anywhere}
 .num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
-button,select,input{min-height:36px;font:inherit;color:inherit}
+button,select,input{min-height:44px;font:inherit;color:inherit;max-width:100%}
 button{cursor:pointer;border:0;background:none}
-.card{background:var(--surface);border-radius:12px;padding:12px}
-.hl{border-radius:4px;padding:1px 4px;font-weight:600;white-space:nowrap}
-.btn{background:var(--accent);color:var(--on-accent);border-radius:8px;padding:0 16px;font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid color-mix(in srgb,var(--entry) 55%,transparent);outline-offset:2px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:18px;box-shadow:var(--shadow);min-width:0;overflow-wrap:break-word}
+.hl{display:inline-block;border-radius:6px;padding:1px 6px;font-weight:700;overflow-wrap:anywhere}
+.btn{background:var(--accent);color:var(--on-accent);border-radius:12px;padding:8px 20px;font-weight:800;font-size:16px;box-shadow:var(--shadow)}
 .btn:disabled{opacity:.5;cursor:default}
-.btn-outline{background:var(--surface);border:1px solid var(--accent);color:var(--accent);border-radius:8px;padding:0 16px;font-weight:600}
-.dim{color:var(--dim)}.small{font-size:13px}.xs{font-size:12px}
-input,select{border:1px solid var(--border);background:var(--surface);border-radius:8px;padding:6px 8px}
-.chiprow{display:flex;gap:4px;margin-top:8px}
-.chiprow button{flex:1;border-radius:8px;padding:2px 4px;font-size:13px;font-weight:600;background:var(--surface);color:var(--dim)}
-.chiprow button.on{color:var(--text)}
-ul.rows{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.plan{background:var(--surface2);border-radius:8px;padding:8px;margin-top:8px}
-.plan-grid{display:grid;gap:6px;margin-top:6px}
-.cell{border-radius:6px;padding:6px 8px;text-align:left;min-width:0;width:100%}
-.cell .lab{display:block;font-size:11px;font-weight:700}
-.cell .val{display:block;font-weight:700;white-space:nowrap}
-.cell .sub{display:block;font-size:11px;color:var(--dim);line-height:1.3}
-.warnbox{border-radius:6px;padding:6px 8px;font-size:12px;font-weight:600;color:var(--warn)}
-.market-chip{display:inline-block;border-radius:4px;padding:2px 6px;font-size:11px;font-weight:700;margin-top:6px}
-.badge{border-radius:4px;padding:2px 6px;font-size:11px;font-weight:700;white-space:nowrap}
-.scorebar{display:flex;align-items:center;gap:8px;margin-top:8px}
-.scorebar .track{display:flex;height:6px;flex:1;overflow:hidden;border-radius:99px;background:var(--surface2)}
-details.guide{background:var(--surface);border-radius:12px;margin-top:12px}
-details.guide>summary{padding:10px 12px;font-weight:700;font-size:14px;cursor:pointer;list-style:none}
-details.guide .body{border-top:1px solid var(--border);padding:12px;line-height:1.6;font-size:14px}
-details.guide h2{font-size:15px;margin:14px 0 4px}details.guide h2:first-child{margin-top:0}
-details.guide ul,details.guide ol{margin:6px 0;padding-left:20px;color:var(--dim)}
-details.guide p{color:var(--dim);margin:4px 0}
-.note{background:var(--surface2);border-radius:8px;padding:10px;font-size:13px;color:var(--dim);line-height:1.6}
-table.stat{width:100%;border-collapse:collapse;font-size:13px}
-table.stat th,table.stat td{border-bottom:1px solid var(--border);padding:5px 4px;text-align:right}
-table.stat th:first-child,table.stat td:first-child{text-align:left}
-table.stat th{color:var(--dim);font-weight:400}
-.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-@media(max-width:560px){.grid4{grid-template-columns:repeat(2,1fr)}}
+.btn-outline{background:var(--surface);border:1.5px solid var(--accent);color:var(--accent);border-radius:12px;padding:8px 16px;font-weight:700}
+.dim{color:var(--dim)}.small{font-size:14px}.xs{font-size:13px}
+input,select{border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:8px 12px;min-width:0}
+.chiprow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chiprow button{flex:1 1 140px;border:1px solid var(--border);border-radius:12px;padding:8px 10px;font-size:15px;font-weight:700;background:var(--surface);color:var(--dim);overflow-wrap:anywhere;line-height:1.35}
+.chiprow button.on{color:var(--text);border-color:currentColor;box-shadow:inset 0 0 0 1.5px currentColor;font-weight:800}
+ul.rows{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:16px;min-width:0}
+.plan{background:var(--surface2);border-radius:14px;padding:14px;margin-top:12px;min-width:0}
+.plan-grid{display:grid;gap:8px;margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))!important}
+.cell{border-radius:10px;padding:10px 12px;text-align:left;min-width:0;width:100%;overflow-wrap:anywhere}
+.cell .lab{display:block;font-size:12.5px;font-weight:800;line-height:1.35}
+.cell .val{display:block;font-weight:800;white-space:normal;overflow-wrap:anywhere;line-height:1.3}
+.cell .sub{display:block;font-size:12.5px;color:var(--dim);line-height:1.4;overflow-wrap:anywhere}
+.warnbox{border-radius:10px;padding:10px 12px;font-size:14px;font-weight:700;color:var(--warn);line-height:1.55;overflow-wrap:anywhere}
+.market-chip{display:inline-block;border-radius:999px;padding:3px 10px;font-size:12.5px;font-weight:800;margin-top:8px;overflow-wrap:anywhere;line-height:1.4}
+.badge{display:inline-flex;align-items:center;gap:4px;max-width:100%;border-radius:999px;padding:3px 10px;font-size:12.5px;font-weight:800;line-height:1.4;white-space:normal;overflow-wrap:anywhere;vertical-align:middle}
+.badge svg{flex:none}
+.scorebar{display:flex;align-items:center;gap:8px;margin-top:8px;min-width:0}
+.scorebar .track{display:flex;height:8px;flex:1;min-width:0;overflow:hidden;border-radius:99px;background:var(--surface2)}
+details.guide{background:var(--surface);border:1px solid var(--border);border-radius:16px;margin-top:16px;box-shadow:var(--shadow);min-width:0}
+details.guide>summary{padding:16px 18px;font-weight:800;font-size:16px;cursor:pointer;list-style:none;line-height:1.45;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+details.guide>summary>span:last-child{margin-left:auto}
+details.guide .body{border-top:1px solid var(--border);padding:16px 18px;line-height:1.65;font-size:15px;overflow-wrap:break-word}
+details.guide h2{font-size:16.5px;margin:18px 0 6px}details.guide h2:first-child{margin-top:0}
+details.guide ul,details.guide ol{margin:6px 0;padding-left:22px;color:var(--dim)}
+details.guide p{color:var(--dim);margin:6px 0}
+details.fold-note{margin-top:10px;border:1px solid var(--border);border-radius:12px;background:var(--surface2);padding:4px 14px}
+details.fold-note>summary{padding:10px 0;font-weight:800;font-size:15px;cursor:pointer;list-style:none}
+.note{background:var(--surface2);border-radius:12px;padding:12px 14px;font-size:14px;color:var(--dim);line-height:1.65;overflow-wrap:break-word}
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;border:1px solid var(--border);border-radius:12px;margin-top:8px;background:var(--surface)}
+table.stat{width:100%;min-width:560px;border-collapse:collapse;font-size:14px}
+table.stat th,table.stat td{border-bottom:1px solid var(--border);padding:9px 10px;text-align:right;white-space:nowrap;vertical-align:top}
+table.stat th:first-child,table.stat td:first-child{text-align:left;white-space:normal;min-width:150px;overflow-wrap:anywhere;line-height:1.45}
+table.stat tr:last-child td{border-bottom:0}
+table.stat th{color:var(--dim);font-weight:700;background:var(--surface2)}
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;text-align:center}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 a{color:var(--accent)}
-.sticky-bar{position:sticky;top:0;z-index:50;background:var(--surface);border:1px solid var(--border);border-radius:0 0 12px 12px;padding:8px 12px;margin:-16px -16px 12px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.12)}
-.card-first-line{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-.card-second-line{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:5px}
-.card-second-line .badge{font-size:11px!important;padding:2px 6px!important}
-.bybit{display:inline-flex;cursor:pointer;color:var(--text);min-height:36px;align-items:center;justify-content:center;border:1px solid var(--border);background:var(--surface2);border-radius:8px;padding:0 10px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}
+.sticky-bar{position:sticky;top:8px;z-index:50;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:10px 16px;margin:0 0 16px;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;font-size:14.5px;line-height:1.45;box-shadow:0 6px 20px rgba(20,24,29,.13)}
+.sticky-bar>*{min-width:0;overflow-wrap:anywhere}
+.card-first-line{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0}
+.card-second-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;min-width:0}
+.card-second-line .badge{font-size:12.5px!important;padding:3px 10px!important}
+.sym{font-size:21px;font-weight:800;letter-spacing:.01em;overflow-wrap:anywhere}
+.key-num{font-size:16.5px;white-space:normal;overflow-wrap:anywhere}
+.score-big{margin-left:auto;font-size:22px;font-weight:800;white-space:nowrap}
+.section-head{margin:22px 0 10px}
+.section-head h2{font-size:20px;margin:0}
+.section-head p{margin:4px 0 0}
+.app-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:14px;align-items:flex-start}
+.app-actions{display:flex;flex-wrap:wrap;gap:8px;flex:1 1 300px;justify-content:flex-end}
+.market-card{margin-top:16px}
+.market-headline{font-size:25px;font-weight:900;line-height:1.35;overflow-wrap:anywhere}
+.market-lines{margin-top:10px;display:flex;flex-direction:column;gap:5px;font-size:15px;line-height:1.6}
+.market-line{overflow-wrap:anywhere}
+.market-conclusion{font-size:16.5px;font-weight:800;line-height:1.6;margin:12px 0 0;background:var(--surface2);border-radius:12px;padding:12px 14px;overflow-wrap:anywhere}
+.chart-wrap{margin-top:12px;min-width:0}
+.chart-box{display:flex;width:100%;max-width:100%;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:6px 2px 6px 6px;overflow:hidden}
+.chart-svg{flex:1 1 auto;width:100%;min-width:0;max-width:100%;display:block}
+.chart-labels{position:relative;flex:0 1 118px;min-width:84px}
+.chart-label{position:absolute;left:4px;right:0;transform:translateY(-50%);white-space:normal;overflow-wrap:anywhere;font-size:11.5px;font-weight:800;line-height:1.25;padding-left:5px}
+figure{margin:0;max-width:100%}figure svg{width:100%;height:auto;display:block}
+.bybit{display:inline-flex;cursor:pointer;color:var(--text);min-height:44px;align-items:center;justify-content:center;border:1.5px solid var(--border);background:var(--surface2);border-radius:12px;padding:8px 14px;font-size:14px;font-weight:700;text-decoration:none;white-space:normal;text-align:center;overflow-wrap:anywhere}
+.filter-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
+.filter-row input{flex:1 1 180px}
+.filter-row label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.seg-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.seg-row button{flex:1 1 56px;border-radius:10px;padding:8px 4px;font-size:14px;font-weight:800}
+@media(max-width:640px){
+ main{padding:14px 12px 40px}
+ body{font-size:15.5px}
+ .card{padding:15px}
+ .grid4{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .grid2{grid-template-columns:minmax(0,1fr)}
+ .chiprow button{flex-basis:calc(50% - 8px)}
+ .app-actions{justify-content:flex-start}
+ .app-actions button{flex:1 1 44%}
+ .market-headline{font-size:22px}
+ .sym{font-size:19px}
+ .score-big{font-size:20px;margin-left:0}
+ .chart-labels{flex-basis:92px;min-width:72px}
+ .chart-label{font-size:10.5px}
+ table.stat{min-width:520px}
+ .sticky-bar{top:6px;padding:9px 12px;font-size:14px}
+}
 </style>
 </head>
 <body>
@@ -3609,7 +3662,7 @@ const fmtKrw=v=>Math.round(v).toLocaleString('ko-KR')+'원';
 const fmtFx=v=>Number(v).toLocaleString('ko-KR',{maximumFractionDigits:2});
 function setLeverage(v){sizingText.leverage=String(v);localStorage.setItem('pyScannerSizing',JSON.stringify(sizingText));clearTimeout(window._szT);render()}
 function leverageSelectorHtml(sz,compact){return `<div style="margin-top:6px"><span class="xs" style="font-weight:700">레버리지 선택</span> <span class="xs dim">(계산기와 같은 설정 · 누르면 바로 계산)</span>
- <span style="display:flex;gap:4px;margin-top:4px">${[3,5,7,10,20].map(v=>`<button type="button" class="num" aria-pressed="${sz.leverage===v}" style="flex:1;border-radius:6px;padding:${compact?'4px 0':'6px 0'};font-size:12px;font-weight:700;${sz.leverage===v?'background:var(--accent);color:var(--on-accent)':'background:var(--surface2);color:var(--dim)'}" onclick="setLeverage(${v})">${v}배</button>`).join('')}</span>
+ <span class="seg-row">${[3,5,7,10,20].map(v=>`<button type="button" class="num" aria-pressed="${sz.leverage===v}" style="${sz.leverage===v?'background:var(--accent);color:var(--on-accent)':'background:var(--surface2);color:var(--dim)'}" onclick="setLeverage(${v})">${v}배</button>`).join('')}</span>
  <p class="xs dim" style="margin:4px 0 0">레버리지는 증거금만 바꿔요. 손실금액은 수량으로 정해져요.</p></div>`}
 
 function btcAlignment(dir,kind){if(kind==='sideways')return'sideways';return(kind==='up')===(dir==='long')?'aligned':'against'}
@@ -3681,7 +3734,7 @@ function patternBadgesHtml(row,dir){const{same,opp}=patternNames(row,dir);
  if(same.length)return `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${same.map(n=>`<span class="badge" data-candle-pattern="${esc(n)}" style="display:inline-flex;align-items:center;gap:5px;color:${dirColor};background:color-mix(in srgb,${dirColor} 14%,transparent);border:1px solid ${dirColor};font-size:12px;padding:3px 8px;font-weight:700">${patternIcon(n)}패턴 겹침 · ${esc(n)} · 참고용</span>`).join('')}</div>`;
  if(opp.length)return `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${opp.map(n=>`<span class="badge" data-candle-pattern-opp="${esc(n)}" style="display:inline-flex;align-items:center;gap:5px;color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent);border:1px dashed var(--warn);font-size:12px;padding:3px 8px;font-weight:700">⚠ 참고 경고 · 반대 패턴 ${patternIcon(n)}${esc(n)} (진입 금지 아님 · 참고용)</span>`).join('')}</div>`;
  return''}
-function patternLegendHtml(){return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px 14px;margin:8px 0">${PATTERN_LEGEND.map(([n,d,desc])=>`<div style="display:flex;align-items:center;gap:8px;color:${d==='롱'?'var(--long)':'var(--short)'}">${patternIcon(n)}<span style="color:var(--text)"><b>${n}</b> <span class="dim">(${d}) ${desc}</span></span></div>`).join('')}</div>`}
+function patternLegendHtml(){return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:6px 14px;margin:8px 0">${PATTERN_LEGEND.map(([n,d,desc])=>`<div style="display:flex;align-items:center;gap:8px;color:${d==='롱'?'var(--long)':'var(--short)'}">${patternIcon(n)}<span style="color:var(--text)"><b>${n}</b> <span class="dim">(${d}) ${desc}</span></span></div>`).join('')}</div>`}
 function scoreReasonLine(item){
  const side=item.side;if(!side)return'';
  const trendPart=side.trend>=24?`<span style="color:#fff;background:var(--ema50);border-radius:4px;padding:1px 5px;font-weight:800">추세 ${fmtScore(side.trend)}/30</span>`:scorePart('추세',side.trend,30);
@@ -3790,18 +3843,20 @@ function compactRow(item,rank){const{row,side,dir}=item;const dirColor=dir==='lo
  const preview=lines.slice(0,2).join(' ');
  const isExp=restExpanded===row.symbol;
  return `<li class="card" style="${againstStripe(dir)}padding:0">
- <button style="display:block;width:100%;text-align:left;padding:10px 12px" onclick="restExpanded=restExpanded==='${row.symbol}'?null:'${row.symbol}';render()" aria-expanded="${isExp}">
- <span style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
- <span class="num small dim">${rank}</span><span style="font-size:15px;font-weight:700">${esc(row.base)}</span>
+ <button style="display:block;width:100%;text-align:left;padding:14px 16px" onclick="restExpanded=restExpanded==='${row.symbol}'?null:'${row.symbol}';render()" aria-expanded="${isExp}">
+ <span class="card-first-line">
+ <span class="num small dim">${rank}</span><span class="sym" style="font-size:18px">${esc(row.base)}</span>
  <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 16%,transparent)">${dir==='long'?'롱':'숏'} · ${item.score>=50&&item.score<60?'관찰 중':item.score>=70?'과확장 주의':item.score>=60?'60점대 주의':'약함'}</span>
- <span class="num small">진입 <b style="color:var(--entry)">${fmtPrice(row.price)}</b> · 손절 <b style="color:var(--short)">${fmtPrice(side.stop)}</b> · 손절폭 ${side.riskPct.toFixed(1)}%</span>
- <span class="num small" style="font-weight:700">마감 ${item.score.toFixed(1)}/85점</span>
+ <span class="num key-num">진입 <b style="color:var(--entry)">${fmtPrice(row.price)}</b></span>
+ <span class="num key-num">손절 <b style="color:var(--short)">${fmtPrice(side.stop)}</b></span>
+ <span class="num key-num dim">손절폭 ${side.riskPct.toFixed(1)}%</span>
+ <span class="num key-num" style="font-weight:800">마감 ${item.score.toFixed(1)}/85점</span>
  ${live&&live.score>=60?`<span class="num xs" style="color:var(--teal);font-weight:700">◆ 실시간 ${live.score.toFixed(1)}/85점 (후보 조건 미달)</span>`:''}
  <span class="xs dim" style="margin-left:auto">${isExp?'접기 ▲':'분석·차트 펼치기 ▼'}</span>
  </span>
  <span class="xs dim" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:3px;line-height:1.5">${esc(preview)}</span>
  </button>
- ${isExp?`<div style="padding:0 12px 12px">
+ ${isExp?`<div style="padding:0 16px 16px">
  <div style="border:1px solid var(--border);background:var(--surface2);border-radius:8px;padding:8px 10px">
  <p class="xs" style="margin:0;font-weight:700">왜 후보인가 <span class="dim" style="font-weight:400">(전체 분석글 · 후보일 뿐 추천 아님)</span></p>
  ${lines.map(l=>`<p class="xs" style="margin:4px 0 0;line-height:1.55">• ${l}</p>`).join('')}
@@ -3823,16 +3878,17 @@ function itemsListHtml(items){
  items.forEach((item,i)=>{(isGoodItem(item)?primary:rest).push([item,i+1])});
  const goodCount=primary.length+arrowRows.length;
  const primaryHtml=goodCount
-  ?`<p class="xs dim" style="margin:0 0 8px">진입자리 좋은 종목 ${goodCount}종목만 전체 카드로 표시 (마감 금색 · ◆ 실시간 · 둘 다 유효 · 화살표 눌림 롱만 · 60선돌파후 눌림 · 20선돌파후 눌림)${rest.length?` · 나머지 후보 ${rest.length}개는 접어뒀습니다`:''}</p><ul class="rows">${primary.map(([item,rank])=>rowCard(item,rank)).join('')}${arrowRows.map((row,i)=>arrowPullbackCard(row,primary.length+i+1)).join('')}</ul>`
-  :`<div class="card" style="padding:18px;text-align:center;border:1px dashed var(--dim)"><p style="margin:0;font-size:17px;font-weight:700">지금 진입자리 좋은 종목 없음</p><p class="small dim" style="margin:6px 0 0;line-height:1.6">마감 금색 후보도, ◆ 실시간 후보도, 돌파 눌림(화살표 눌림 롱만·60선돌파후 눌림·20선돌파후 눌림) 후보도 없습니다. 무리해서 들어가지 말고 기다리세요. 나머지 후보는 아래 묶음에서 간단히 볼 수 있습니다.</p></div>`;
+  ?`<div class="section-head"><h2>④ 진입자리 좋은 종목 ${goodCount}종목</h2><p class="small dim">진입자리 좋은 종목 ${goodCount}종목만 전체 카드로 표시 (마감 금색 · ◆ 실시간 · 둘 다 유효 · 화살표 눌림 롱만 · 60선돌파후 눌림 · 20선돌파후 눌림)${rest.length?` · 나머지 후보 ${rest.length}개는 접어뒀습니다`:''}</p></div><ul class="rows">${primary.map(([item,rank])=>rowCard(item,rank)).join('')}${arrowRows.map((row,i)=>arrowPullbackCard(row,primary.length+i+1)).join('')}</ul>`
+  :`<div class="section-head"><h2>④ 진입자리 좋은 종목</h2></div><div class="card" style="padding:22px;text-align:center;border:1px dashed var(--dim)"><p style="margin:0;font-size:19px;font-weight:800">지금 진입자리 좋은 종목 없음</p><p class="small dim" style="margin:6px 0 0;line-height:1.6">마감 금색 후보도, ◆ 실시간 후보도, 돌파 눌림(화살표 눌림 롱만·60선돌파후 눌림·20선돌파후 눌림) 후보도 없습니다. 무리해서 들어가지 말고 기다리세요. 나머지 후보는 아래 묶음에서 간단히 볼 수 있습니다.</p></div>`;
  if(rest.length===0)return primaryHtml;
  return `${primaryHtml}
- <button class="btn-outline" style="width:100%;margin-top:10px" onclick="restOpen=!restOpen;render()">${restOpen?'나머지 후보 '+rest.length+'개 접기 ▲':'나머지 후보 '+rest.length+'개 펼치기 ▼'}</button>
- ${restOpen?`<p class="xs dim" style="margin:8px 0">종목명과 왜 후보인지 분석글 미리보기(한두 줄)만 표시합니다. 각 종목을 펼치면 전체 분석글과 미니차트(일봉 60일 + 4시간봉 80봉)가 바로 나옵니다.</p><ul class="rows">${rest.map(([item,rank])=>compactRow(item,rank)).join('')}</ul>`:''}`}
+ <div class="section-head"><h2>⑤ 나머지 후보 ${rest.length}개</h2></div>
+ <button class="btn-outline" style="width:100%" onclick="restOpen=!restOpen;render()">${restOpen?'나머지 후보 '+rest.length+'개 접기 ▲':'나머지 후보 '+rest.length+'개 펼치기 ▼'}</button>
+ ${restOpen?`<p class="small dim" style="margin:10px 0">종목명과 왜 후보인지 분석글 미리보기(한두 줄)만 표시합니다. 각 종목을 펼치면 전체 분석글과 미니차트(일봉 60일 + 4시간봉 80봉)가 바로 나옵니다.</p><ul class="rows">${rest.map(([item,rank])=>compactRow(item,rank)).join('')}</ul>`:''}`}
 
 function sizingBox(row,entry,stop,target,profitLabel,compact){const sz=sizing();const levHtml=leverageSelectorHtml(sz,compact);
  if(sz.accountUsdt===null)return `<div style="border-top:1px solid var(--border);padding-top:6px;margin-top:6px">${levHtml}
- <button class="cell" style="border:1px dashed var(--entry);margin-top:6px" onclick="document.getElementById('position-calc').scrollIntoView({behavior:'smooth'});setTimeout(()=>document.getElementById('sizing-account').focus(),400)"><span class="lab" style="color:var(--entry)">추천 수량</span><span class="xs dim">계좌금액을 입력하면 수량·손실금액·증거금이 원화로 계산돼요 — 입력하러 가기 ↑</span></button></div>`;
+ <button class="cell" style="border:1px dashed var(--entry);margin-top:6px" onclick="document.getElementById('position-calc').scrollIntoView({behavior:'smooth'});setTimeout(()=>document.getElementById('sizing-account').focus(),400)"><span class="lab" style="color:var(--entry)">추천 수량</span><span class="xs dim">계좌금액을 입력하면 수량·손실금액·증거금이 원화로 계산돼요 — 입력하러 가기 ↓</span></button></div>`;
  const c=calcSizing(entry,stop,target,sz);
  if(!c)return `<div style="border-top:1px solid var(--border);padding-top:6px;margin-top:6px">${levHtml}<p class="warnbox" style="background:color-mix(in srgb,var(--warn) 14%,transparent)">⚠ 리스크%·레버리지·환율 입력값을 확인하면 추천 수량이 계산됩니다.</p></div>`;
  const krw=usdt=>fmtKrw(usdt*sz.fxRate);
@@ -3910,12 +3966,12 @@ function renderMiniChart(chart,levelsIn,legend,aria,fallback){
  labs.forEach((l,i)=>{l.ly=Math.max(8,Math.min(H-8,l.y));if(i>0)l.ly=Math.max(l.ly,labs[i-1].ly+15)});
  if(labs.length){labs[labs.length-1].ly=Math.min(H-8,labs[labs.length-1].ly);
   for(let i=labs.length-2;i>=0;i--)labs[i].ly=Math.min(labs[i].ly,labs[i+1].ly-15)}
- const labelHtml=labs.map(l=>`<span class="num" style="position:absolute;left:4px;top:${l.ly.toFixed(1)}px;transform:translateY(-50%);white-space:nowrap;font-size:11px;font-weight:700;color:${l.color};border-left:3px solid ${l.color};padding-left:4px;line-height:1.25">${l.label} ${fmtPrice(l.value)}</span>`).join('');
- return `<div style="margin-top:8px">
- <p class="xs dim" style="margin:0 0 4px">${legend(n)}</p>
- <div style="display:flex;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:4px 2px 4px 4px">
- <svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${aria(n)}" style="flex:1;min-width:0;height:${H}px;display:block">${candles.join('')}${e200Line}${emaLine(chart.e50,'#8b5cf6')}${emaLine(chart.e20,'#e07b00')}${levelLines}</svg>
- <div style="position:relative;width:96px;flex:none;height:${H}px">${labelHtml}</div>
+ const labelHtml=labs.map(l=>`<span class="num chart-label" style="top:${l.ly.toFixed(1)}px;color:${l.color};border-left:3px solid ${l.color}">${l.label} ${fmtPrice(l.value)}</span>`).join('');
+ return `<div class="chart-wrap">
+ <p class="xs dim" style="margin:0 0 5px;line-height:1.5">${legend(n)}</p>
+ <div class="chart-box">
+ <svg class="chart-svg" viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${aria(n)}" style="height:${H}px">${candles.join('')}${e200Line}${emaLine(chart.e50,'#8b5cf6')}${emaLine(chart.e20,'#e07b00')}${levelLines}</svg>
+ <div class="chart-labels" style="height:${H}px">${labelHtml}</div>
  </div></div>`}
 const emaLegend=`<span style="color:#e07b00;font-weight:700">— EMA20</span> · <span style="color:#8b5cf6;font-weight:700">— EMA50</span> · <span style="background:#333;color:#fff;border-radius:3px;padding:0 4px;font-weight:700">— EMA200</span>`;
 function dailyChartHtml(chart1d,price){
@@ -3936,7 +3992,7 @@ function btcChartHtml(chart,price){
   'BTC 4h 미니 차트 없음 — 다시 스캔하면 최근 80봉 차트가 표시됩니다.')}
 // ★ 고정 항목: 종목 카드 미니 차트는 접지 않고 항상 바로 표시한다 (CHECKLIST.md 2번).
 function miniChartDetails(chart,chart1d,price,entry,stop){
- return `<div style="margin-top:8px"><p class="xs" style="margin:0;font-weight:700">미니 차트 (일봉 60일 + 4h 80봉)</p>${dailyChartHtml(chart1d,price)}${miniChartHtml(chart,entry,stop)}</div>`}
+ return `<div style="margin-top:14px;min-width:0"><p class="small" style="margin:0;font-weight:800">미니 차트 (일봉 60일 + 4h 80봉)</p>${dailyChartHtml(chart1d,price)}${miniChartHtml(chart,entry,stop)}</div>`}
 
 function tradePlan(row,side,dir,compact){const entry=row.price;const sign=dir==='long'?1:-1;const risk=Math.abs(entry-side.stop);const tp1=entry+sign*risk;const tp2=side.target2r;
  const pf=p=>(p-entry)/entry*100;const scanTime=new Date(scan.asOf).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
@@ -3945,7 +4001,7 @@ function tradePlan(row,side,dir,compact){const entry=row.price;const sign=dir===
  cands=cands.filter(c=>dir==='long'?c.value<entry&&c.value>side.stop:c.value>entry&&c.value<side.stop).filter(c=>Math.abs(c.value-entry)/entry>=0.0005).sort((a,b)=>Math.abs(a.value-entry)-Math.abs(b.value-entry));
  const pull=cands[0];
  return `<div class="plan"><p class="xs" style="margin:0"><b>매매 계획</b> <span class="num dim">손익비 1:2 · 손절폭 ${side.riskPct.toFixed(1)}%</span> <span class="dim">가격을 탭하면 복사</span></p>
- <div class="plan-grid" style="grid-template-columns:${compact?'1fr 1fr':'repeat(auto-fit,minmax(120px,1fr))'}">
+ <div class="plan-grid" style="grid-template-columns:${compact?'1fr 1fr':'repeat(auto-fit,minmax(min(120px,100%),1fr))'}">
  ${priceCell('추천 진입가',entry,`스캔 ${scanTime} 기준`,'var(--entry)',compact)}
  ${priceCell('손절가',side.stop,`${pct(pf(side.stop))} · ${esc(side.stopKind)}`,'var(--short)',compact)}
  ${priceCell('익절 1R',tp1,`${pct(pf(tp1))} · 부분익절 후보`,'var(--long)',compact)}
@@ -4052,15 +4108,15 @@ function sizingExample(){return `<div class="note">
 <p>${hl('var(--warn)','주의')} 레버리지가 너무 높으면 청산 가격이 손절가보다 먼저 닿아 <b style="color:var(--text)">손절 전에 청산</b>될 수 있습니다. 카드에 경고가 뜨면 레버리지를 낮추세요.</p></div>`}
 
 function positionCalcHtml(){const sz=sizing();const err=sizingError();const maxLoss=sz.accountUsdt!==null&&sz.riskPct>0?sz.accountUsdt*sz.riskPct/100:null;
- return `<section id="position-calc" class="card" style="margin-top:12px;padding:16px">
- <div style="display:flex;justify-content:space-between;align-items:baseline"><h2 style="font-size:16px;margin:0">포지션 수량 계산기</h2><span class="xs dim">입력값은 이 브라우저에 저장돼요</span></div>
+ return `<section id="position-calc" class="card" style="margin-top:20px;scroll-margin-top:76px">
+ <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 12px"><h2 style="font-size:19px;margin:0">포지션 수량 계산기</h2><span class="xs dim">입력값은 이 브라우저에 저장돼요</span></div>
  <p class="small dim">${hl('var(--entry)','리스크%')}는 <b style="color:var(--text)">한 번 틀려 손절했을 때 계좌에서 잃는 비율</b>입니다. 계좌금액을 넣으면 종목 카드마다 손절 시 그만큼만 잃는 ${hl('var(--entry)','추천 수량')}이 자동 계산됩니다.</p>
- <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:12px">
+ <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px;margin-top:12px">
  <label class="small"><b>계좌금액</b><span style="display:flex;gap:6px;align-items:center;margin-top:4px"><input id="sizing-account" inputmode="decimal" placeholder="예: 1000" value="${esc(sizingText.account)}" style="width:100%;background:var(--surface2);font-weight:600" oninput="updateSizing('account',this.value)"><span class="dim">USDT</span></span></label>
  <div class="small"><b>거래당 리스크</b><span style="display:flex;gap:6px;align-items:center;margin-top:4px"><input inputmode="decimal" value="${esc(sizingText.risk)}" style="width:100%;background:var(--surface2);font-weight:600" oninput="updateSizing('risk',this.value)"><span class="dim">%</span></span>
- <span style="display:flex;gap:4px;margin-top:6px">${[0.5,1,2].map(v=>`<button class="num" style="flex:1;border-radius:6px;font-size:12px;font-weight:700;${sz.riskPct===v?'background:var(--accent);color:var(--on-accent)':'background:var(--surface2);color:var(--dim)'}" onclick="updateSizing('risk','${v}')">${v}%</button>`).join('')}</span></div>
+ <span class="seg-row">${[0.5,1,2].map(v=>`<button class="num" style="${sz.riskPct===v?'background:var(--accent);color:var(--on-accent)':'background:var(--surface2);color:var(--dim)'}" onclick="updateSizing('risk','${v}')">${v}%</button>`).join('')}</span></div>
  <div class="small"><b>레버리지</b><span style="display:flex;gap:6px;align-items:center;margin-top:4px"><input inputmode="decimal" value="${esc(sizingText.leverage)}" style="width:100%;background:var(--surface2);font-weight:600" oninput="updateSizing('leverage',this.value)"><span class="dim">배</span></span>
- <span style="display:flex;gap:4px;margin-top:6px">${[3,5,7,10,20].map(v=>`<button type="button" class="num" aria-pressed="${sz.leverage===v}" style="flex:1;border-radius:6px;font-size:12px;font-weight:700;${sz.leverage===v?'background:var(--accent);color:var(--on-accent)':'background:var(--surface2);color:var(--dim)'}" onclick="setLeverage(${v})">${v}배</button>`).join('')}</span></div>
+ <span class="seg-row">${[3,5,7,10,20].map(v=>`<button type="button" class="num" aria-pressed="${sz.leverage===v}" style="${sz.leverage===v?'background:var(--accent);color:var(--on-accent)':'background:var(--surface2);color:var(--dim)'}" onclick="setLeverage(${v})">${v}배</button>`).join('')}</span></div>
  <label class="small"><b>환율 (원화 환산)</b><span style="display:flex;gap:6px;align-items:center;margin-top:4px"><input inputmode="decimal" value="${esc(sizingText.fx)}" style="width:100%;background:var(--surface2);font-weight:600" oninput="updateSizing('fx',this.value)"><span class="dim">원/USDT</span></span><span class="xs dim" style="display:block;margin-top:4px">기본값 환율 1,400원 기준 · 카드 금액이 이 환율로 원화 표시돼요</span></label>
  </div>
  <p class="xs dim" style="margin:8px 0 0">레버리지는 증거금만 바꿔요. 손실금액은 수량으로 정해져요. 종목 카드 매매계획 아래 레버리지 버튼과 이 계산기는 같은 설정을 공유해요.</p>
@@ -4074,7 +4130,7 @@ function positionCalcHtml(){const sz=sizing();const err=sizingError();const maxL
 function updateSizing(key,value){sizingText[key]=value;localStorage.setItem('pyScannerSizing',JSON.stringify(sizingText));clearTimeout(window._szT);window._szT=setTimeout(()=>{const ae=document.activeElement;const id=ae&&ae.id;render();if(id){const el=document.getElementById(id);if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length)}}},600)}
 function fmtUsdBig(v){if(!isFinite(v)||v===null||v===undefined||v<=0)return null;if(v>=1e12)return '$'+(v/1e12).toFixed(2)+'조';if(v>=1e9)return '$'+(v/1e9).toFixed(1)+'십억';if(v>=1e8)return '$'+(v/1e8).toFixed(1)+'억';return '$'+Math.round(v).toLocaleString('en-US')}
 function marketSummaryHtml(){const m=scan&&scan.marketSummary;
- if(!m)return `<section class="card" style="margin-top:12px"><p class="small" style="margin:0"><b>오늘 시장 종합</b> <span class="dim">— 이전 스캔 결과라 시장 종합 분석이 없습니다. "지금 스캔"을 누르면 맨 위에 표시됩니다.</span></p></section>`;
+ if(!m)return `<section class="card market-card"><p class="small" style="margin:0"><b>① 오늘 시장 종합</b> <span class="dim">— 이전 스캔 결과라 시장 종합 분석이 없습니다. "지금 스캔"을 누르면 맨 위에 표시됩니다.</span></p></section>`;
  const color=m.verdict==='long'?'var(--long)':m.verdict==='short'?'var(--short)':'var(--warn)';
  const lines=[];
  if(m.btcKind)lines.push(`BTC <b style="color:${m.btcKind==='up'?'var(--long)':m.btcKind==='down'?'var(--short)':'var(--warn)'}">${m.btcKind==='up'?'상승 흐름':m.btcKind==='down'?'하락 흐름':'횡보'}</b>${typeof m.btcChange24h==='number'?` · 24h <b style="color:${colorOf(m.btcChange24h)}">${pct(m.btcChange24h)}</b>`:''}`);
@@ -4087,13 +4143,14 @@ function marketSummaryHtml(){const m=scan&&scan.marketSummary;
  if(typeof m.altUpRatio==='number')lines.push(`알트 상승 비율 <b style="color:${m.altUpRatio>=55?'var(--long)':m.altUpRatio<=45?'var(--short)':'var(--warn)'}">${m.altUpRatio.toFixed(0)}%</b> <span class="dim">(스캔 알트 ${m.altCount}종목 중 24h 상승)</span>`);
  if(typeof m.fearGreed==='number')lines.push(`공포·탐욕 지수 <b>${m.fearGreed}/100 ${esc(m.fearGreedLabel||'')}</b>${m.fearGreed>=80?' — 과열 주의':m.fearGreed<=20?' — 공포 극단, 급반등·급락 주의':''}`);
  if(m.volatilityLabel)lines.push(`변동성 <b style="color:${m.volatilityLabel==='매우 높음'||m.volatilityLabel==='높음'?'var(--warn)':'var(--text)'}">${esc(m.volatilityLabel)}</b>${typeof m.medianAtrPct==='number'?` <span class="dim">(종목 중앙 4h ATR ${m.medianAtrPct.toFixed(1)}%)</span>`:''}`);
- return `<section class="card" aria-label="오늘 시장 종합 분석" style="margin-top:12px;border:2px solid ${color}">
- <div style="font-size:20px;font-weight:900;color:${color}">${esc(m.headline)} <span class="badge" style="color:var(--dim);background:var(--surface2);border:1px dashed var(--dim);vertical-align:middle">시장 · 참고용</span></div>
- <div class="small" style="line-height:1.7;margin-top:6px">${lines.join('<br>')}</div>
- <p style="font-size:15px;font-weight:800;line-height:1.6;margin:8px 0 0">${esc(m.conclusion)}</p>
- <p class="xs dim" style="margin:6px 0 0">시장 분위기 참고 표시예요. 종목 점수·오늘의 1등 선정에는 들어가지 않아요. 출처: ${esc((m.sources||[]).join(' · '))}</p></section>`}
+ return `<section class="card market-card" aria-label="오늘 시장 종합 분석" style="border:2px solid ${color}">
+ <p class="xs dim" style="margin:0 0 4px;font-weight:800">① 오늘 시장</p>
+ <div class="market-headline" style="color:${color}">${esc(m.headline)} <span class="badge" style="color:var(--dim);background:var(--surface2);border:1px dashed var(--dim)">시장 · 참고용</span></div>
+ <div class="market-lines">${lines.map(l=>`<div class="market-line">• ${l}</div>`).join('')}</div>
+ <p class="market-conclusion">${esc(m.conclusion)}</p>
+ <p class="xs dim" style="margin:8px 0 0">시장 분위기 참고 표시예요. 종목 점수·오늘의 1등 선정에는 들어가지 않아요. 출처: ${esc((m.sources||[]).join(' · '))}</p></section>`}
 function btcBannerHtml(){const r=scan.btcRegime;
- if(!r)return `<section class="card" style="margin-top:12px"><p class="small" style="margin:0"><b>BTC 시장 국면</b> <span style="color:var(--warn)">— 이번 스캔에서 BTC 데이터를 가져오지 못해 판정하지 못했습니다.</span> <span class="dim">"지금 스캔"을 누르면 국면과 카드별 순행/역행 표시가 채워집니다.</span></p></section>`;
+ if(!r)return `<section class="card" style="margin-top:16px"><p class="small" style="margin:0"><b>③ BTC 분석 차트</b> <span style="color:var(--warn)">— 이번 스캔에서 BTC 데이터를 가져오지 못해 판정하지 못했습니다.</span> <span class="dim">"지금 스캔"을 누르면 국면과 카드별 순행/역행 표시가 채워집니다.</span></p></section>`;
  const color=r.kind==='up'?'var(--long)':r.kind==='down'?'var(--short)':'var(--warn)';
  const judged=new Date(r.judgedAt).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
  const dirC=d=>d==='up'?'var(--long)':d==='down'?'var(--short)':'var(--warn)';
@@ -4109,9 +4166,9 @@ function btcBannerHtml(){const r=scan.btcRegime;
  const chartHtml=hasChart?`${dailyChartHtml(r.chart1d,r.price)}${btcChartHtml(r.chart,r.price)}
  <p class="num xs dim" style="margin:8px 0 0">마감 종가 <b style="color:var(--text)">${fmtPrice(r.price)}</b>${isFinite(r.livePrice)&&r.livePrice>0?` · 현재가 <b style="color:var(--text)">${fmtPrice(r.livePrice)}</b> (참고·점수 제외)`:''} · 24h <b style="color:${colorOf(r.change24h)}">${pct(r.change24h)}</b> · 일봉 <b style="color:${dirC(r.dir1d)}">${btcDirLabel(r.dir1d)}</b> · 4시간봉 <b style="color:${dirC(r.dir4h)}">${btcDirLabel(r.dir4h)}</b> <span class="dim">(마감봉 기준, 점수에는 반영하지 않는 표시·경고)</span></p>`
   :'<p class="xs" style="color:var(--warn);margin:8px 0 0">이전 스캔 결과라 BTC 차트가 없습니다. 다시 스캔하면 일봉·4시간봉 차트가 채워집니다.</p>';
- return `<section class="card" style="margin-top:12px">
- <div style="display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline">
- <span class="small" style="font-weight:700">BTC 시장 국면</span>
+ return `<section class="card" style="margin-top:16px">
+ <div style="display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center">
+ <span style="font-size:18px;font-weight:800">③ BTC 분석 차트</span>
  <span class="badge" style="font-size:14px;color:${color};background:color-mix(in srgb,${color} 16%,transparent)">${r.kind==='up'?'▲':r.kind==='down'?'▼':'◆'} ${btcRegimeLabel(r)}</span>
  <span class="num" style="font-size:16px;font-weight:700">${fmtPrice(r.price)}</span>
  <span class="num small" style="color:${colorOf(r.change24h)}">24h ${pct(r.change24h)}</span>
@@ -4169,9 +4226,9 @@ function todayTopPickHtml(){if(!scan)return'';
  if(gold.length===0){
   const sixty=scan.rows.reduce((n,row)=>n+['long','short'].filter(dir=>row[dir].score>=60&&row[dir].score<70).length,0);
   const why=!scan.btcRegime?'BTC 국면을 확인하지 못해 금색 판정을 할 수 없습니다. 다시 스캔하세요.':sixty>0?`60점대 ${sixty}개는 있지만 BTC 역행이거나 돌파 트리거라 금색 ★ 후보가 없습니다.`:'60–69점이면서 BTC 역행이 아니고 돌파 트리거가 아닌 금색 ★ 후보가 없습니다.';
-  return `<section class="card" style="margin-top:12px;border:1px dashed var(--dim)">
-  <p class="small" style="margin:0;font-weight:700">오늘의 1등 종목 판정</p>
-  <p style="margin:8px 0 0;font-size:18px;font-weight:700">오늘은 후보 없음, 쉬세요</p>
+  return `<section class="card" style="margin-top:16px;border:1px dashed var(--dim)">
+  <p class="small" style="margin:0;font-weight:800">② 오늘의 1등 종목 판정</p>
+  <p style="margin:8px 0 0;font-size:21px;font-weight:800">오늘은 후보 없음, 쉬세요</p>
   <p class="small dim" style="margin:6px 0 0;line-height:1.6">${why} 규칙에 맞는 후보가 없는 날은 진입하지 않는 것이 이 판정의 결론입니다.</p></section>`}
  // 선정 1순위 기준: 6체크 통과 수가 가장 많은 후보. 통과 수가 같으면
  // 패턴 겹침(카드 방향과 같은 캔들 패턴) 있는 쪽, 그다음 선정 점수
@@ -4200,7 +4257,7 @@ function todayTopPickHtml(){if(!scan)return'';
  if(res.allPass&&!liveWarn){const entry=row.price;const sign=dir==='long'?1:-1;const risk=Math.abs(entry-side.stop);const tp1=entry+sign*risk;const tp2=side.target2r;
   const pf=p=>(p-entry)/entry*100;const scanTime=new Date(scan.asOf).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
   body=`<div class="plan"><p class="xs" style="margin:0"><b>진입 계획 (규칙 판정 기준)</b> <span class="num dim">손익비 1:2 · 손절폭 ${side.riskPct.toFixed(1)}% · 수량은 아래 포지션 수량 계산기 설정값으로 계산</span> <span class="dim">가격을 탭하면 복사</span></p>
-  <div class="plan-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
+  <div class="plan-grid" style="grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr))">
   ${priceCell('진입가',entry,`스캔 ${scanTime} 기준`,'var(--entry)',false)}
   ${priceCell('손절가',side.stop,`${pct(pf(side.stop))} · ${esc(side.stopKind)}`,'var(--short)',false)}
   ${priceCell('익절 1R',tp1,`${pct(pf(tp1))} · 부분익절 후보`,'var(--long)',false)}
@@ -4213,14 +4270,15 @@ function todayTopPickHtml(){if(!scan)return'';
   <p class="xs dim">하나라도 실패하면 보류가 이 판정의 결론입니다. 다음 스캔에서 숫자가 바뀌면 다시 판정합니다.</p>`}
  // 선정·보류 규칙은 기존 그대로(마감 금색 중 6체크, 과열·이탈 보류).
  // 둘 다 유효하면 이중 테두리+그라데이션 배지만 추가로 붙인다.
- return `<section class="card" style="margin-top:12px;${liveCardStyle(top.item,false)||'border:2px solid var(--gold-strong);background:color-mix(in srgb,var(--gold-strong) 7%,var(--surface))'}">
+ return `<section class="card" style="margin-top:16px;${liveCardStyle(top.item,false)||'border:2px solid var(--gold-strong);background:color-mix(in srgb,var(--gold-strong) 7%,var(--surface))'}">
+ <p class="xs" style="margin:0 0 6px;font-weight:800;color:var(--gold)">② 오늘의 1등 종목 판정</p>
  <div class="card-first-line">
- <span class="small" style="font-weight:700;color:var(--gold)">오늘의 1등 종목 판정</span>
- <span style="font-size:18px;font-weight:700">${esc(row.base)}</span>
+ <span class="sym">${esc(row.base)}</span>
  <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 16%,transparent)">${dirKo} · 금색</span>
- <span class="num small">진입 <b style="color:var(--entry)">${fmtPrice(row.price)}</b></span>
- <span class="num small">손절 <b style="color:var(--short)">${fmtPrice(side.stop)}</b></span>
- <span class="num small dim">손절폭 ${side.riskPct.toFixed(1)}%</span>
+ <span class="num key-num">진입 <b style="color:var(--entry)">${fmtPrice(row.price)}</b></span>
+ <span class="num key-num">손절 <b style="color:var(--short)">${fmtPrice(side.stop)}</b></span>
+ <span class="num key-num dim">손절폭 ${side.riskPct.toFixed(1)}%</span>
+ <span class="num score-big" style="color:${dirColor}">${fmtScore(top.item.score)}/85점</span>
  ${passModeBadge('trend')}
  ${trendStrengthBadge(side)}
  ${liveBadgesHtml(top.item)}
@@ -4228,7 +4286,7 @@ function todayTopPickHtml(){if(!scan)return'';
  <div class="card-second-line">
  <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 12%,transparent)">${dirKo} · ${esc(side.triggerKind)}</span>
  ${verifiedLabel('trend')}
- <span class="badge" style="color:var(--gold);background:color-mix(in srgb,var(--gold-strong) 20%,transparent);border:1px solid var(--gold-strong)">★ 진입 후보 ${fmtScore(top.item.score)}점</span>
+ <span class="badge" style="color:var(--gold);background:color-mix(in srgb,var(--gold-strong) 20%,transparent);border:1px solid var(--gold-strong)">★ 진입 후보 ${fmtScore(top.item.score)}/85점</span>
  ${patternBadgesHtml(row,dir)}
  </div>
  <p class="small" style="margin:8px 0 0">${verdict}</p>
@@ -4247,13 +4305,14 @@ function arrowPullbackCard(row,rank){
  const pf=p=>(p-row.entry)/row.entry*100;
  const emaShort=row.emaShort!==undefined?row.emaShort:row.ema20;
  const emaBase=row.emaBase!==undefined?row.emaBase:row.ema200;
- return `<li class="card" style="${againstStripe(dir)}padding:12px;border:2px solid ${meta.color};background:color-mix(in srgb,${meta.color} 6%,var(--surface))">
+ return `<li class="card" style="${againstStripe(dir)}border:2px solid ${meta.color};background:color-mix(in srgb,${meta.color} 6%,var(--surface))">
  <div class="card-first-line">
- <span class="num small dim">${rank}</span><span style="font-size:16px;font-weight:700">${esc(row.base)}</span>
+ <span class="num small dim">${rank}</span><span class="sym">${esc(row.base)}</span>
  <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 16%,transparent)">${dirKo} · 신호 확정</span>
- <span class="num small">진입 <b style="color:var(--entry)">${fmtPrice(row.entry)}</b></span>
- <span class="num small">손절 <b style="color:var(--short)">${fmtPrice(row.stop)}</b></span>
- <span class="num small dim">손절폭 ${row.riskPct.toFixed(1)}%</span>
+ <span class="num key-num">진입 <b style="color:var(--entry)">${fmtPrice(row.entry)}</b></span>
+ <span class="num key-num">손절 <b style="color:var(--short)">${fmtPrice(row.stop)}</b></span>
+ <span class="num key-num dim">손절폭 ${row.riskPct.toFixed(1)}%</span>
+ <span class="num key-num">추세강도 <b>${fmtScore(row.trend)}/30</b></span>
  ${passModeBadge(meta.mode)}
  ${trendStrengthBadge({trend:row.trend})}
  <span class="num small" style="margin-left:auto;color:${colorOf(row.change24h)}">24h ${pct(row.change24h)}</span></div>
@@ -4269,7 +4328,7 @@ function arrowPullbackCard(row,rank){
  <p class="num xs" style="margin:6px 0 0;color:var(--dim)">EMA${meta.short} ${fmtPrice(emaShort)} · EMA${meta.base} ${fmtPrice(emaBase)} · 확인 봉 추세강도 ${fmtScore(row.trend)}/30 · 눌림 터치 후 ${row.touchBarsAgo}봉 경과 · 손절폭 ${row.stopWidthAtr.toFixed(2)}×ATR (${row.riskPct.toFixed(1)}%)</p>
  ${dailyFlowLine({row,dir})}${livePriceLine(row,dir)}
  <div class="plan"><p class="xs" style="margin:0"><b>매매 계획 (${meta.plan})</b> <span class="num dim">손익비 1:2 · 진입은 다음 봉 시가 기준, 아래 진입가는 재개 확인 봉 종가</span> <span class="dim">가격을 탭하면 복사</span></p>
- <div class="plan-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
+ <div class="plan-grid" style="grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr))">
  ${priceCell('진입가 (확인 봉 종가 기준)',row.entry,'다음 봉 시가와 다를 수 있음','var(--entry)',false)}
  ${priceCell('손절가',row.stop,`${pct(pf(row.stop))} · ${dir==='long'?'눌림 저점 -0.5×ATR':'반등 고점 +0.5×ATR'}`,'var(--short)',false)}
  ${priceCell('익절 1R (절반)',row.tp1,`${pct(pf(row.tp1))} · 절반 익절`,'var(--long)',false)}
@@ -4342,7 +4401,7 @@ function detailHtml(item){const{row,side,dir}=item;const dirColor=dir==='long'?'
  const reasons=side?side.reasons:[];
  const warnings=side?side.warnings:[];
  return `<div style="border-top:1px solid var(--border);padding:12px">
- <div class="num small" style="display:grid;margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 16px">${grid}</div>
+ <div class="num small" style="display:grid;margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:6px 16px">${grid}</div>
  ${reasons.length?`<ul style="list-style:none;padding:0;margin:12px 0 0" class="small">${reasons.map(r=>`<li style="color:${dirColor}">✓ <span style="color:var(--text)">${esc(r)}</span></li>`).join('')}</ul>`:''}
  ${warnings.length?`<ul style="list-style:none;padding:0;margin:8px 0 0" class="small">${warnings.map(w=>`<li style="border-radius:8px;padding:6px 8px;color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent);margin-top:4px">⚠ <span style="color:var(--text)">${esc(w)}</span></li>`).join('')}</ul>`:''}
  </div>`}
@@ -4362,17 +4421,17 @@ function rowCard(item,rank){const{row,side,dir}=item;const dirColor=dir==='long'
  const cardStyle=againstStripe(dir)+(liveCardStyle(item,true)||(tier&&tier.tier==='goldish'?'padding:0;border:1px solid color-mix(in srgb,var(--gold-strong) 55%,transparent);background:color-mix(in srgb,var(--gold-strong) 4%,var(--surface))':'padding:0'));
  return `<li class="card" style="${cardStyle}">
  <div style="display:flex">
- <button style="flex:1;min-width:0;text-align:left;padding:12px" onclick="expanded=expanded==='${row.symbol}'?null:'${row.symbol}';render()">
+ <button style="flex:1;min-width:0;text-align:left;padding:16px 18px" onclick="expanded=expanded==='${row.symbol}'?null:'${row.symbol}';render()">
  <div class="card-first-line">
- <span class="num small dim">${rank}</span><span style="font-size:16px;font-weight:700">${esc(row.base)}</span>
+ <span class="num small dim">${rank}</span><span class="sym">${esc(row.base)}</span>
  <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 16%,transparent)">${dir==='long'?'롱':'숏'} · ${firstGrade}</span>
- <span class="num small">진입 <b style="color:var(--entry)">${fmtPrice(row.price)}</b></span>
- <span class="num small">손절 <b style="color:var(--short)">${fmtPrice(side.stop)}</b></span>
- <span class="num small dim">손절폭 ${side.riskPct.toFixed(1)}%</span>
+ <span class="num key-num">진입 <b style="color:var(--entry)">${fmtPrice(row.price)}</b></span>
+ <span class="num key-num">손절 <b style="color:var(--short)">${fmtPrice(side.stop)}</b></span>
+ <span class="num key-num dim">손절폭 ${side.riskPct.toFixed(1)}%</span>
  ${passModeBadge('trend')}
  ${trendStrengthBadge(side)}
  ${liveBadgesHtml(item)}
- <span class="num" style="margin-left:auto;font-size:20px;font-weight:700;color:${dirColor}">${fmtScore(score)}</span></div>
+ <span class="num score-big" style="color:${dirColor}">${fmtScore(score)}/85점</span></div>
  <div class="card-second-line">
  <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 12%,transparent)">${badge}</span>
  ${verifiedLabel('trend')}
@@ -4381,19 +4440,20 @@ function rowCard(item,rank){const{row,side,dir}=item;const dirColor=dir==='long'
  ${chips.map(c=>`<span class="badge" style="color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)">${c}</span>`).join('')}
  ${patternBadgesHtml(row,dir)}
  </div>
- <div class="num small dim" style="display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:4px">
+ <div class="num small dim" style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;line-height:1.6">
  <span style="color:var(--text)">${fmtPrice(row.price)}</span>
  <span style="color:${colorOf(row.change24h)}">24h ${pct(row.change24h)}</span>
  <span style="color:${colorOf(row.change7d)}">7d ${pct(row.change7d)}</span>
  <span>거래대금 ${fmtUsd(row.turnover24h)}</span><span>ATR ${row.atrPct.toFixed(1)}%</span>
  ${scan.btcRegime?`<div>${marketChip(dir,scan.btcRegime)}</div>`:''}
+ </div>
  ${dailyFlowLine(item)}
  ${scoreReasonLine(item)}
  </button>
- <button style="align-self:flex-start;padding:12px;font-size:20px;color:${watched?'var(--warn)':'var(--dim)'}" onclick="toggleWatch('${row.symbol}')" aria-label="관심종목">${watched?'★':'☆'}</button>
+ <button style="align-self:flex-start;padding:14px 16px 14px 4px;font-size:22px;color:${watched?'var(--warn)':'var(--dim)'}" onclick="toggleWatch('${row.symbol}')" aria-label="관심종목">${watched?'★':'☆'}</button>
  </div>
- <div style="padding:0 12px">${isGold(item)?sixCheckFailLine(item):''}${livePriceLine(row,dir)}${liveNoteHtml(item)}${miniChartDetails(row.chart,row.chart1d,row.price,row.price,side.stop)}${candidateAnalysis(item)}${tradePlan(row,side,dir,false)}</div>
- <div style="display:flex;align-items:center;gap:8px;padding:0 12px 12px">
+ <div style="padding:0 18px">${isGold(item)?sixCheckFailLine(item):''}${livePriceLine(row,dir)}${liveNoteHtml(item)}${miniChartDetails(row.chart,row.chart1d,row.price,row.price,side.stop)}${candidateAnalysis(item)}${tradePlan(row,side,dir,false)}</div>
+ <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:10px 18px 16px">
  <div style="flex:1;min-width:0">${scoreBar([[side.trend,30],[side.strength,20],[side.trigger,25],[side.vwap,10]],side.penalty,dirColor)}</div>
  ${bybitButton(row.symbol)}</div>
  ${isExp?detailHtml(item):''}
@@ -4406,9 +4466,9 @@ const fmtDate=iso=>new Date(iso).toLocaleDateString('ko-KR',{year:'2-digit',mont
 const MIN_SAMPLE=30;
 
 function statTable(title,rows,markSample){return `<div style="margin-top:16px"><h3 class="small" style="margin:0">${title}</h3>
-<table class="stat num"><tr><th>구분</th><th>거래</th><th>승률</th><th>기대값</th><th>PF</th><th>총 R</th></tr>
+<div class="table-wrap"><table class="stat num"><tr><th>구분</th><th>거래</th><th>승률</th><th>기대값</th><th>PF</th><th>총 R</th></tr>
 ${rows.map(({label,stat})=>`<tr><td style="font-weight:600">${esc(label)}</td><td>${stat.trades}${markSample&&stat.trades<MIN_SAMPLE?' <span class="xs" style="color:var(--warn);font-weight:600">표본 부족</span>':''}</td><td>${stat.winRate===null?'—':stat.winRate.toFixed(0)+'%'}</td><td style="font-weight:600;color:${rColor(stat.expectancyR)}">${fmtR(stat.expectancyR)}</td><td>${fmtPf(stat.profitFactor)}</td><td style="color:${rColor(stat.totalR)}">${fmtR(stat.totalR,1)}</td></tr>`).join('')}
-</table></div>`}
+</table></div></div>`}
 
 function verdictOf(result){const v=result.validation;const stress=v.stress.overall.expectancyR;
  const f=(v.first.buckets.find(b=>b.label.startsWith('60'))||{}).stat;
@@ -4432,12 +4492,12 @@ function validationHtml(result){const v=result.validation;const verdict=verdictO
  <p class="xs dim">판정 기준: 60–69점 구간 기대값이 전반·후반 모두 플러스인지, 그리고 비용 2배 전체 기대값이 플러스인지로만 봅니다. 거래 ${MIN_SAMPLE}건 미만 구간은 <span style="color:var(--warn)">표본 부족</span>으로 표시합니다.</p>
  <h4 class="small">1. 기간 분할 — 전반 vs 후반</h4>
  <div class="grid2 num">${halves.map(h=>`<div style="background:var(--surface2);border-radius:12px;padding:10px 12px"><div class="small" style="font-weight:700">${h.label} <span class="dim" style="font-weight:400">${h.range}</span></div><div class="small">거래 ${h.data.overall.trades}건 · 기대값 <b style="color:${rColor(h.data.overall.expectancyR)}">${fmtR(h.data.overall.expectancyR)}</b> · PF ${fmtPf(h.data.overall.profitFactor)}</div></div>`).join('')}</div>
- <table class="stat num"><tr><th>점수 구간</th><th>전반 기대값</th><th>후반 기대값</th></tr>
- ${v.first.buckets.map((b,i)=>`<tr><td style="font-weight:600">${b.label}</td><td>${expectCell(b.stat)}</td><td>${v.second.buckets[i]?expectCell(v.second.buckets[i].stat):'—'}</td></tr>`).join('')}</table>
+ <div class="table-wrap"><table class="stat num"><tr><th>점수 구간</th><th>전반 기대값</th><th>후반 기대값</th></tr>
+ ${v.first.buckets.map((b,i)=>`<tr><td style="font-weight:600">${b.label}</td><td>${expectCell(b.stat)}</td><td>${v.second.buckets[i]?expectCell(v.second.buckets[i].stat):'—'}</td></tr>`).join('')}</table></div>
  <h4 class="small">2. 비용 2배 스트레스 — 수수료·슬리피지 2배 (펀딩은 실제값)</h4>
  <p class="num small">전체 기대값 기본 <b style="color:${rColor(result.overall.expectancyR)}">${fmtR(result.overall.expectancyR)}</b> (PF ${fmtPf(result.overall.profitFactor)}) → 비용 2배 <b style="color:${rColor(v.stress.overall.expectancyR)}">${fmtR(v.stress.overall.expectancyR)}</b> (PF ${fmtPf(v.stress.overall.profitFactor)})</p>
- <table class="stat num"><tr><th>점수 구간</th><th>기본 기대값</th><th>비용 2배 기대값</th></tr>
- ${result.buckets.map((b,i)=>`<tr><td style="font-weight:600">${b.label}</td><td>${expectCell(b.stat)}</td><td>${v.stress.buckets[i]?expectCell(v.stress.buckets[i].stat,false):'—'}</td></tr>`).join('')}</table>
+ <div class="table-wrap"><table class="stat num"><tr><th>점수 구간</th><th>기본 기대값</th><th>비용 2배 기대값</th></tr>
+ ${result.buckets.map((b,i)=>`<tr><td style="font-weight:600">${b.label}</td><td>${expectCell(b.stat)}</td><td>${v.stress.buckets[i]?expectCell(v.stress.buckets[i].stat,false):'—'}</td></tr>`).join('')}</table></div>
  </div>`}
 
 function equityHtml(result){const pts=result.equity;if(pts.length<=1)return'';
@@ -4509,8 +4569,8 @@ function arrowResultHtml(result){const o=result.overall;const v=result.validatio
  <p class="small" style="background:var(--surface2);border-radius:8px;padding:12px;font-weight:600;line-height:1.6;color:${verdict.color}">${verdict.text}</p>
  <p class="small dim" style="line-height:1.6">쉬운 규칙: 캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다. 종가가 200선(EMA200)을 처음 넘어 마감하고, 다음 봉 시가도 200선 방향 쪽에 있고, 3봉 안에 20선(EMA20)까지 200선을 같은 방향으로 뚫고, 그 봉 추세강도가 15/30 이상일 때만 신호예요. 캔들 돌파만으로는 신호를 만들지 않습니다.</p>
  <div style="margin-top:12px"><h3 class="small" style="margin:0">판정 체크리스트 (기준은 결과를 보기 전에 고정)</h3>
- <table class="stat num"><tr><th>기준</th><th>결과</th><th>숫자</th></tr>
- ${verdict.checks.map(c=>`<tr><td style="font-weight:600">${esc(c.label)}</td><td style="font-weight:700;color:${c.pass?'var(--long)':'var(--short)'}">${c.pass?'✓ 통과':'✗ 미달'}</td><td>${esc(c.detail)}</td></tr>`).join('')}</table>
+ <div class="table-wrap"><table class="stat num"><tr><th>기준</th><th>결과</th><th>숫자</th></tr>
+ ${verdict.checks.map(c=>`<tr><td style="font-weight:600">${esc(c.label)}</td><td style="font-weight:700;color:${c.pass?'var(--long)':'var(--short)'}">${c.pass?'✓ 통과':'✗ 미달'}</td><td>${esc(c.detail)}</td></tr>`).join('')}</table></div>
  <p class="xs dim">거래 30건 이상 + 전체·전반·후반·비용 2배 기대값이 모두 플러스면 통과, 하나라도 아니면 실전 후보 아님입니다.</p></div>
  <div class="grid4 num">
  ${mini('거래 수',o.trades)}${mini('승률',o.winRate===null?'—':o.winRate.toFixed(1)+'%')}
@@ -4581,8 +4641,8 @@ function arrowPullbackResultHtml(result){const o=result.overall;const v=result.v
  <p class="small" style="background:var(--surface2);border-radius:8px;padding:12px;font-weight:600;line-height:1.6;color:${verdict.color}">${verdict.text}</p>
  <p class="small dim" style="line-height:1.6">쉬운 규칙: ${base}선(EMA${base})을 뚫은 직후 바로 따라 들어가지 않고, ${short}선(EMA${short}) 근처까지 눌렸다가 다시 방향으로 마감할 때만 신호로 봅니다. 확인 봉(종가 EMA${base} 처음 돌파 + 다음 봉 시가도 방향 쪽 + 3봉 안에 EMA${short}이 EMA${base} 돌파 + 추세강도 15/30 이상) 뒤 12봉 안에 눌림 터치가 오고, 18봉 안에 재개 확인 봉(롱: 종가&gt;EMA${short} + 직전 봉 고가 돌파 + 양봉, 숏 반대)이 나와야 해요. 그 사이 종가가 ${base}선 반대편으로 마감하면 셋업은 무효입니다.${base===200?' 실전 카드는 검증 결과 롱만 표시합니다 (숏 제외).':' 실전 카드는 검증 결과 롱·숏 둘 다 표시합니다.'}</p>
  <div style="margin-top:12px"><h3 class="small" style="margin:0">판정 체크리스트 (기준은 결과를 보기 전에 고정)</h3>
- <table class="stat num"><tr><th>기준</th><th>결과</th><th>숫자</th></tr>
- ${verdict.checks.map(c=>`<tr><td style="font-weight:600">${esc(c.label)}</td><td style="font-weight:700;color:${c.pass?'var(--long)':'var(--short)'}">${c.pass?'✓ 통과':'✗ 미달'}</td><td>${esc(c.detail)}</td></tr>`).join('')}</table>
+ <div class="table-wrap"><table class="stat num"><tr><th>기준</th><th>결과</th><th>숫자</th></tr>
+ ${verdict.checks.map(c=>`<tr><td style="font-weight:600">${esc(c.label)}</td><td style="font-weight:700;color:${c.pass?'var(--long)':'var(--short)'}">${c.pass?'✓ 통과':'✗ 미달'}</td><td>${esc(c.detail)}</td></tr>`).join('')}</table></div>
  <p class="xs dim">거래 30건 이상 + 전체·전반·후반·비용 2배 기대값이 모두 플러스면 통과, 하나라도 아니면 실전 후보 아님입니다.</p></div>
  <div class="grid4 num">
  ${mini('거래 수',o.trades)}${mini('승률',o.winRate===null?'—':o.winRate.toFixed(1)+'%')}
@@ -4608,8 +4668,8 @@ function arrowPullbackResultHtml(result){const o=result.overall;const v=result.v
 // 6체크 전부 통과/미통과를 나눠 본다. 별도 시뮬레이션이 아니다.
 function sixCheckHtml(result){if(!result.bySixCheck)return'';
  return statTable('오늘의 1등 6체크 분해 (금색 구간 안)',result.bySixCheck,true)
- +`<table class="stat num"><tr><th>구분</th><th>전반 기대값</th><th>후반 기대값</th></tr>
- ${result.bySixCheck.map(r=>`<tr><td style="font-weight:600">${esc(r.label)}</td><td>${expectCell(r.first)}</td><td>${expectCell(r.second)}</td></tr>`).join('')}</table>
+ +`<div class="table-wrap"><table class="stat num"><tr><th>구분</th><th>전반 기대값</th><th>후반 기대값</th></tr>
+ ${result.bySixCheck.map(r=>`<tr><td style="font-weight:600">${esc(r.label)}</td><td>${expectCell(r.first)}</td><td>${expectCell(r.second)}</td></tr>`).join('')}</table></div>
  <p class="xs dim">6체크 기준: ① BTC 순행/횡보 ② 일봉 흐름 일치 ③ 60–69점 ④ 손절폭 0.5~2.5×ATR + 2R 공간(반대쪽 20봉 고점/저점까지) ⑤ 방향 기준 펀딩 연환산 30% 이하 ⑥ EMA20 거리 2.5×ATR 이하. 신호 시점 값으로 판정하며, 기존 추세 거래(최고점 방향·종목당 1포지션) 안에서의 분해라 본 결과 숫자는 바뀌지 않습니다. 거래 ${MIN_SAMPLE}건 미만은 표본 부족으로 표시합니다.</p>`}
 
 // 백테스트 결과 글자 복사: 채팅에 붙여넣어 그대로 읽을 수 있는 표 형식 텍스트.
@@ -4693,15 +4753,17 @@ function arrowPullbackDescHtml(base,short){
  return `<p class="small dim" style="line-height:1.6"><b style="color:var(--accent)">${base}선 돌파 눌림${base===200?' (화살표 눌림 재진입)':''}</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 돌파 직후 바로 추격하지 않고, 눌렸다가 다시 방향으로 마감할 때만 들어갑니다. 먼저 확인 봉(j: 종가가 EMA${base}을 처음 넘어 마감 + 다음 봉 시가도 EMA${base} 방향 쪽 + i~i+3봉 사이 EMA${short}이 EMA${base}을 같은 방향 돌파하고 종가도 EMA${base} 방향 쪽 + 추세강도 <b style="color:var(--text)">15/30 이상</b>)이 있어야 합니다. 롱은 j 뒤 <b style="color:var(--text)">12봉 안에</b> 저가가 EMA${short}+0.5×ATR 이하로 내려오는 눌림 터치가 오고, 그 사이 종가가 EMA${base} 아래로 마감하면 무효이며, 터치 봉 다음 봉부터 j 뒤 <b style="color:var(--text)">18봉 안에</b> 종가&gt;EMA${short} + 종가&gt;직전 봉 고가 + 양봉인 재개 확인 봉이 나오면 신호입니다 (숏 반대: 고가 EMA${short}-0.5×ATR 이상 터치, 종가 EMA${base} 위 마감 무효, 종가&lt;EMA${short} + 종가&lt;직전 봉 저가 + 음봉, 셋업 1회 소모). 진입은 재개 확인 봉 다음 봉 시가, 손절은 눌림 구간(터치 봉~확인 봉) 극값 바깥 0.5×ATR, 계획 진입가(확인 봉 종가) 기준 손절폭 0.5~2.5×ATR 밖은 제외하고 제외 수를 표시합니다. 익절 1R 절반 + 2R 나머지, 최대 42봉, 같은 봉 손절 우선, 종목당 동시 1포지션, 수수료·슬리피지·펀딩 반영. EMA는 최근 500봉 창·워밍업 510봉 이상, ATR14 기존 정의입니다. <b style="color:var(--text)">판정 기준(사전 고정): 거래 30건 이상 + 전체·전반·후반·비용 2배 기대값 모두 플러스면 통과, 아니면 실전 후보 아님</b> (롱/숏·추세강도 구간 분해는 참고용, 30건 미만 표본 부족). 기본값은 365일·상위 30종목·수수료 편도 0.055%·슬리피지 편도 0.02%입니다. ${liveNote}</p>`}
 
 function backtestHtml(){const sel=(label,val,opts,onch)=>`<label class="small dim" style="display:flex;flex-direction:column;gap:4px">${label}<select onchange="${onch}" style="background:var(--surface2)">${opts.map(o=>`<option value="${o[0]}" ${String(val)===String(o[0])?'selected':''}>${o[1]}</option>`).join('')}</select></label>`;
- return `<section id="backtest" class="card" style="margin-top:32px;padding:16px;scroll-margin-top:16px">
- <h2 style="font-size:16px;margin:0">백테스트 — 규칙이 실제 기대값과 연결되는지 검증</h2>
+ return `<section id="backtest" class="card" style="margin-top:20px;scroll-margin-top:76px">
+ <h2 style="font-size:19px;margin:0">백테스트 — 규칙이 실제 기대값과 연결되는지 검증</h2>
+ <details class="fold-note"><summary>규칙 설명 펼치기 ▼</summary>
  ${bt.mode==='arrowPullback'?arrowPullbackDescHtml(200,20)
  :bt.mode==='arrowPullback60'?arrowPullbackDescHtml(60,20)
  :bt.mode==='arrowPullback20'?arrowPullbackDescHtml(20,10)
  :bt.mode==='arrow'?`<p class="small dim" style="line-height:1.6"><b style="color:var(--accent)">화살표 자리 (200선 돌파)</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다. 롱은 종가가 EMA200을 위로 처음 넘어 마감한 봉(i), 다음 봉 시가도 EMA200 위, i~i+3봉 사이 EMA20이 EMA200을 위로 돌파하고 종가도 EMA200 위인 확인 봉(j — i봉에서 이미 EMA20&gt;EMA200이면 j=i), 확인 봉 추세강도 <b style="color:var(--text)">15/30 이상</b>일 때만 신호입니다 (숏 반대, 셋업 1회 소모, 캔들 돌파만으로는 신호 없음). 진입은 다음 봉 시가, 손절은 롱 EMA200[j]−0.5×ATR·숏 EMA200[j]+0.5×ATR, 계획 진입가(j 종가) 기준 손절폭 0.5~2.5×ATR 밖은 제외하고 제외 수를 표시합니다. 익절 1R 절반 + 2R 나머지, 최대 42봉, 같은 봉 손절 우선, 종목당 동시 1포지션, 수수료·슬리피지·펀딩 반영. <b style="color:var(--text)">판정 기준(사전 고정): 거래 30건 이상 + 전체·전반·후반·비용 2배 기대값 모두 플러스면 통과, 아니면 실전 후보 아님</b> (롱/숏·추세강도 구간 분해는 참고용, 30건 미만 표본 부족). 기본값은 365일·상위 30종목·수수료 편도 0.055%·슬리피지 편도 0.02%입니다. 백테스트 전용이라 실전 스캔·점수·오늘의 1등·가상 기록은 바뀌지 않습니다.</p>`
  :`<p class="small dim" style="line-height:1.6">현재 스캐너 점수 로직(추세 30 · 상대강도 20 · 트리거 25 · VWAP 10 − 과열 감점)을 과거 4h 마감봉에 그대로 적용합니다. 신호는 봉 마감 확정, 진입은 다음 봉 시가, 무효화와 2R 목표 중 먼저 닿은 쪽으로 청산하며 같은 봉에서 둘 다 닿으면 손절 우선입니다. 최대 보유 7일.
  실행 한 번으로 <b style="color:var(--text)">기간 분할(전반/후반)</b>, <b style="color:var(--text)">비용 2배 스트레스</b>, 신호 시점 <b style="color:var(--text)">BTC 시장 국면별(순행/역행/횡보) 분해</b>, 그리고 금색 구간 안에서 <b style="color:var(--text)">오늘의 1등 6체크 전부 통과/미통과 분해</b>(전반/후반 기대값 포함)까지 함께 계산합니다.</p>`}
- <div style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end;margin-top:12px">
+ </details>
+ <div style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end;margin-top:14px">
  ${sel('모드',bt.mode,[['trend','추세'],['arrow','화살표 자리 (200선 돌파)'],['arrowPullback','200선 돌파 눌림'],['arrowPullback60','60선 돌파 눌림'],['arrowPullback20','20선 돌파 눌림']],'setBtMode(this.value)')}
  ${sel('기간',bt.days,[[90,'최근 90일'],[180,'최근 180일'],[365,'최근 365일']],'bt.days=Number(this.value)')}
  ${sel('종목 수 (거래대금 상위 코인)',bt.topN,[[10,'상위 10종목'],[20,'상위 20종목'],[30,'상위 30종목']],'bt.topN=Number(this.value)')}
@@ -4721,10 +4783,10 @@ function backtestHtml(){const sel=(label,val,opts,onch)=>`<label class="small di
 
 function expectancyHtml(){const w=exp.win/100;const expectancy=w*exp.avgWin-(1-w)*exp.avgLoss-exp.cost;const breakeven=(exp.avgLoss+exp.cost)/(exp.avgWin+exp.avgLoss)*100;
  const field=(label,key,min,max,step,suffix)=>`<label class="small"><span class="dim">${label}</span><span style="display:flex;gap:4px;align-items:center;margin-top:4px"><input class="num" type="number" value="${exp[key]}" min="${min}" max="${max}" step="${step}" style="width:100%;background:var(--surface2)" onchange="exp.${key}=Math.min(${max},Math.max(${min},Number(this.value)||${min}));render()"><span class="dim">${suffix}</span></span></label>`;
- return `<section class="card" style="margin-top:32px;padding:16px">
- <h2 style="font-size:16px;margin:0">기대값 계산기 — 승률보다 먼저 볼 숫자</h2>
+ return `<section class="card" style="margin-top:20px;scroll-margin-top:76px">
+ <h2 style="font-size:19px;margin:0">기대값 계산기 — 승률보다 먼저 볼 숫자</h2>
  <p class="small dim" style="line-height:1.6">승률 66%인 볼린저 규칙이 평균손실이 평균이익의 약 2배라 손실이었고, 승률 57%인 RSI 규칙은 이익이었던 비교가 있습니다. 반대로 Donchian 돌파는 승률 38–47%에서도 이익:손실 약 2:1로 PF 1.19–1.79가 나왔습니다.</p>
- <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:12px">
+ <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:12px;margin-top:12px">
  ${field('승률','win',1,99,1,'%')}${field('평균이익','avgWin',0.1,20,0.1,'R')}${field('평균손실','avgLoss',0.1,20,0.1,'R')}${field('비용 (수수료·슬리피지·펀딩)','cost',0,2,0.01,'R')}
  </div>
  <div class="num" style="display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:12px">
@@ -4832,15 +4894,16 @@ async function importPaper(input){
 }
 const fmtTime=ms=>new Date(ms).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 function paperHtml(){
- const head=`<section id="paper" class="card" style="margin-top:32px;padding:16px;scroll-margin-top:16px">
+ const head=`<section id="paper" class="card" style="margin-top:20px;scroll-margin-top:76px">
  <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
- <h2 style="font-size:16px;margin:0">가상 진입 성적표 — 신호가 실전에서 통하는지 기록</h2>
+ <h2 style="font-size:19px;margin:0">가상 진입 성적표 — 신호가 실전에서 통하는지 기록</h2>
  <span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-outline" ${paperLoading||paperExchangeBusy?'disabled':''} onclick="loadPaper()">${paperLoading?'판정 중…':'새로 판정'}</button>
  <button class="btn-outline" ${paperExchangeBusy?'disabled':''} onclick="exportPaper()">${paperExchangeBusy?'처리 중…':'기록 내보내기'}</button>
  <button class="btn-outline" ${paperExchangeBusy?'disabled':''} onclick="document.getElementById('paper-import-file').click()">기록 가져오기</button>
  <input id="paper-import-file" type="file" accept=".json,application/json" style="display:none" onchange="importPaper(this)">
  <button class="btn-outline" style="border-color:var(--short);color:var(--short)" onclick="resetPaper()">기록 초기화</button></span></div>
- <p class="small dim" style="line-height:1.6">스캔할 때마다 <b style="color:var(--text)">추세 50점 이상</b> 후보와 <b style="color:var(--text)">화살표 눌림 롱만</b> 후보(숏 제외)와 <b style="color:var(--text)">60선돌파후 눌림</b>·<b style="color:var(--text)">20선돌파후 눌림</b> 후보(롱·숏, 마지막 마감봉 신호만)를 카드 계획 그대로 가상 진입해 새로 기록합니다 (실전 진입 여부 무관, 추세는 종목당 최고점 방향 하나만, 열린 기존 기록과 같은 종목·방향이면 중복 없음, 돌파 눌림은 같은 모드·같은 신호 봉 재기록 없음). 삭제된 눌림목·구조전환은 신규 기록하지 않지만 <b style="color:var(--text)">기존 기록은 지우지 않고</b> 아래에서 기존 기록으로 구분 표시하며 원래 규칙으로 계속 판정합니다. 이후 4h 봉으로 손절 −1R / 1R 절반 익절 + 2R 나머지 익절(새 기록) / 7일 시간청산을 판정하고 (필드 없는 옛 기록은 전량 2R 방식으로 구분해 집계) 수수료·슬리피지(편도 0.075%)를 반영합니다. 기록은 이 폴더의 <span class="num">paper_trades.json</span>에 저장돼 프로그램을 껐다 켜도 남고, 꺼져 있던 기간도 봉 데이터로 소급 판정됩니다. <b style="color:var(--text)">폰 Space와 기록 맞추기</b> — 한쪽 성적표에서 "기록 내보내기"로 받은 <span class="num">paper_trades.json</span> 파일을 다른 쪽 "기록 가져오기"로 고르면 두 기록이 합쳐집니다 (같은 기록은 중복 제거, 이미 종료된 기록은 덮어쓰지 않음, 열린 기록은 종료 결과만 반영).</p>
+ <details class="fold-note"><summary>성적표 읽는 법 펼치기 ▼</summary>
+ <p class="small dim" style="line-height:1.65">스캔할 때마다 <b style="color:var(--text)">추세 50점 이상</b> 후보와 <b style="color:var(--text)">화살표 눌림 롱만</b> 후보(숏 제외)와 <b style="color:var(--text)">60선돌파후 눌림</b>·<b style="color:var(--text)">20선돌파후 눌림</b> 후보(롱·숏, 마지막 마감봉 신호만)를 카드 계획 그대로 가상 진입해 새로 기록합니다 (실전 진입 여부 무관, 추세는 종목당 최고점 방향 하나만, 열린 기존 기록과 같은 종목·방향이면 중복 없음, 돌파 눌림은 같은 모드·같은 신호 봉 재기록 없음). 삭제된 눌림목·구조전환은 신규 기록하지 않지만 <b style="color:var(--text)">기존 기록은 지우지 않고</b> 아래에서 기존 기록으로 구분 표시하며 원래 규칙으로 계속 판정합니다. 이후 4h 봉으로 손절 −1R / 1R 절반 익절 + 2R 나머지 익절(새 기록) / 7일 시간청산을 판정하고 (필드 없는 옛 기록은 전량 2R 방식으로 구분해 집계) 수수료·슬리피지(편도 0.075%)를 반영합니다. 기록은 이 폴더의 <span class="num">paper_trades.json</span>에 저장돼 프로그램을 껐다 켜도 남고, 꺼져 있던 기간도 봉 데이터로 소급 판정됩니다. <b style="color:var(--text)">폰 Space와 기록 맞추기</b> — 한쪽 성적표에서 "기록 내보내기"로 받은 <span class="num">paper_trades.json</span> 파일을 다른 쪽 "기록 가져오기"로 고르면 두 기록이 합쳐집니다 (같은 기록은 중복 제거, 이미 종료된 기록은 덮어쓰지 않음, 열린 기록은 종료 결과만 반영).</p></details>
  ${paperAddedMsg?`<p class="small" style="color:var(--accent);font-weight:600">${esc(paperAddedMsg)}</p>`:''}
  ${paperExchangeMsg?`<p class="small" style="color:var(--accent);font-weight:600">${esc(paperExchangeMsg)}</p>`:''}`;
  if(paperError)return head+`<p class="small" style="color:var(--short);font-weight:600">성적표 오류: ${esc(paperError.message)}</p><p class="num xs dim">${esc(paperError.detail||'')}</p></section>`;
@@ -4859,9 +4922,9 @@ function paperHtml(){
  if(paper.closedCount>0){
   html+=equityHtml({equity:paper.equity,maxCumR:paper.maxCumR,minCumR:paper.minCumR});
   html+=`<div style="margin-top:16px"><h3 class="small" style="margin:0">백테스트 vs 가상 실전 기대값</h3>
-  <table class="stat num"><tr><th>구분</th><th>백테스트</th><th>가상 실전</th><th>종료 거래</th></tr>
+  <div class="table-wrap"><table class="stat num"><tr><th>구분</th><th>백테스트</th><th>가상 실전</th><th>종료 거래</th></tr>
   ${paper.compare.map(c=>`<tr><td style="font-weight:600">${esc(c.label)}</td><td>${c.backtestR===null||c.backtestR===undefined?'재검증 필요':fmtR(c.backtestR)}</td><td style="font-weight:600;color:${rColor(c.paperR)}">${fmtR(c.paperR)}</td><td>${c.trades}${c.trades<30?' <span class="xs" style="color:var(--warn)">표본 부족</span>':''}</td></tr>`).join('')}
-  </table><p class="xs dim">옛 백테스트 수치(전량 2R 방식)는 절반익절·EMA500·펀딩 간격 변경으로 무효라 백테스트 칸은 <b style="color:var(--text)">재검증 필요</b>로 표시합니다 (옛 방식 수치 — 재검증 필요: 눌림목 365일 1,621거래 +0.056R 등). 돌파 눌림은 2026-12-28 검증값(화살표 눌림 롱 96건 +0.198R · 60선돌파후 눌림 566건 +0.099R · 20선돌파후 눌림 904건 +0.067R)을 표시합니다. 가상 실전 거래가 30건은 넘어야 비교가 의미 있어요.</p></div>`;
+  </table></div><p class="xs dim">옛 백테스트 수치(전량 2R 방식)는 절반익절·EMA500·펀딩 간격 변경으로 무효라 백테스트 칸은 <b style="color:var(--text)">재검증 필요</b>로 표시합니다 (옛 방식 수치 — 재검증 필요: 눌림목 365일 1,621거래 +0.056R 등). 돌파 눌림은 2026-12-28 검증값(화살표 눌림 롱 96건 +0.198R · 60선돌파후 눌림 566건 +0.099R · 20선돌파후 눌림 904건 +0.067R)을 표시합니다. 가상 실전 거래가 30건은 넘어야 비교가 의미 있어요.</p></div>`;
   if(paper.byExitMode)html+=statTable('청산 방식별 (옛 전량 2R / 새 1R 절반+2R 나머지)',paper.byExitMode,true);
   html+=statTable('점수 구간별 (추세)',paper.byBand);
   html+=statTable('모드별',paper.byMode);
@@ -4876,7 +4939,7 @@ function paperHtml(){
  }
  if(paper.open.length){
   html+=`<div style="margin-top:16px"><h3 class="small" style="margin:0">열린 가상 포지션 ${paper.open.length}건</h3>
-  <div style="overflow-x:auto"><table class="stat num"><tr><th>종목</th><th>진입</th><th>진입가</th><th>현재가</th><th>현재 R</th><th>손절까지</th><th>2R까지</th><th>1R 도달</th></tr>
+  <div class="table-wrap"><table class="stat num"><tr><th>종목</th><th>진입</th><th>진입가</th><th>현재가</th><th>현재 R</th><th>손절까지</th><th>2R까지</th><th>1R 도달</th></tr>
   ${paper.open.map(t=>`<tr><td style="font-weight:600">${esc(t.base)} ${dirBadge(t)}<span class="xs dim" style="display:block">${esc(t.trigger)} · BTC ${esc(t.btcAlign)}</span></td>
   <td>${fmtTime(t.entryTime)}</td><td>${fmtPrice(t.entry)}</td><td>${fmtPrice(t.current)}</td>
   <td style="font-weight:700;color:${rColor(t.currentR)}">${fmtR(t.currentR,2)}</td>
@@ -4886,7 +4949,7 @@ function paperHtml(){
  }
  if(paper.closedRecent.length){
   html+=`<div style="margin-top:16px"><h3 class="small" style="margin:0">종료 거래 (최근순)</h3>
-  <div style="overflow-x:auto"><table class="stat num"><tr><th>종목</th><th>진입 → 청산</th><th>청산 사유</th><th>1R 도달</th><th>순 R</th></tr>
+  <div class="table-wrap"><table class="stat num"><tr><th>종목</th><th>진입 → 청산</th><th>청산 사유</th><th>1R 도달</th><th>순 R</th></tr>
   ${paper.closedRecent.map(t=>`<tr><td style="font-weight:600">${esc(t.base)} ${dirBadge(t)}<span class="xs dim" style="display:block">${esc(t.trigger)} · BTC ${esc(t.btcAlign)}</span></td>
   <td>${fmtTime(t.entryTime)} ${fmtPrice(t.entry)} → ${fmtTime(t.exitTime)} ${fmtPrice(t.exitPrice)}</td>
   <td>${esc(t.reason)}</td><td>${t.tp1Hit?'<span style="color:var(--long);font-weight:700">도달 ✓</span>':'—'}</td>
@@ -4928,10 +4991,10 @@ function render(){
  $app.innerHTML=`
  ${stickyBarHtml()}
  <section>
- <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">
- <div><h1 style="font-size:20px;margin:0">선물 종목 스캐너</h1>
- <p class="small dim" style="margin:2px 0 0">바이비트 USDT 무기한 코인 종목만 (주식·ETF·금 등 TradFi 제외) · 4h 마감봉 기준 · 추세 종목 + 화살표 눌림(롱만) + 60선돌파후 눌림 + 20선돌파후 눌림 탭 · 파이썬 로컬 버전 v__VERSION__</p></div>
- <div style="display:flex;flex-direction:column;gap:8px;flex-shrink:0">
+ <div class="app-head">
+ <div style="flex:1 1 320px;min-width:0"><h1 style="font-size:27px;margin:0">선물 종목 스캐너</h1>
+ <p class="small dim" style="margin:4px 0 0;line-height:1.6">바이비트 USDT 무기한 코인 종목만 (주식·ETF·금 등 TradFi 제외) · 4h 마감봉 기준 · 추세 종목 + 화살표 눌림(롱만) + 60선돌파후 눌림 + 20선돌파후 눌림 탭 · 파이썬 로컬 버전 v__VERSION__</p></div>
+ <div class="app-actions">
  <button class="btn" ${scanning?'disabled':''} onclick="runScan()">${scanning?'스캔 중…':'지금 스캔'}</button>
  <button class="btn-outline" onclick="document.getElementById('paper').scrollIntoView({behavior:'smooth'})">성적표 ↓</button>
  <button class="btn-outline" onclick="document.getElementById('backtest').scrollIntoView({behavior:'smooth'})">백테스트 ↓</button>
@@ -4941,32 +5004,29 @@ function render(){
  ${stale?`<p class="card small" style="color:var(--warn);font-weight:600">⚠ 스캔 결과가 ${ageLabel} 것으로 오래됐습니다. 진입가·손절가·익절가가 현재 시장과 다를 수 있으니 "지금 스캔"으로 갱신한 뒤 판단하세요.</p>`:''}
  ${scanError?`<div class="card"><p class="small" style="color:var(--short);font-weight:600;margin:0">스캔 실패</p><p class="small">${esc(scanError.message)}</p><p class="num xs dim">${esc(scanError.detail||'')}</p>${scan?'<p class="xs dim">아래는 마지막 성공 스캔 결과입니다.</p>':''}</div>`:''}
  ${scan?marketSummaryHtml():''}
- ${scan?btcBannerHtml():''}
  ${scan?todayTopPickHtml():''}
- ${guideHtml()}
- ${positionCalcHtml()}
- ${scan?`<div class="grid4 num" style="margin-top:12px">
+ ${scan?btcBannerHtml():''}
+ ${scan?`<div class="grid4 num" style="margin-top:16px">
    ${stat('BTC 24h',pct(scan.btcChange24h),colorOf(scan.btcChange24h))}
    ${stat('코인 종목',scan.universeTotal)}
    ${stat('필터 통과',scan.universePassed)}
    ${stat('★ 진입 후보',goldCount+'종목','var(--gold)')}</div>
   <p class="num xs dim" style="line-height:1.6">전체 USDT 무기한 ${scan.totalUsdt}종목 → TradFi ${scan.tradfiExcluded}종목·스테이블코인 ${scan.stableExcluded}종목 제외 → 코인 ${scan.universeTotal}종목 → 유동성·스프레드 통과 ${scan.universePassed}종목 전부 정밀 스캔 완료 ${scan.scanned}종목${scan.failedCount>0?` (실패/데이터 부족 ${scan.failedCount}종목 제외)`:''}</p>`:''}
- ${scan&&longTop&&shortTop&&(isGoodItem({row:longTop,dir:'long',score:longTop.long.score,side:longTop.long})||isGoodItem({row:shortTop,dir:'short',score:shortTop.short.score,side:shortTop.short}))?`<div class="grid2" style="margin-top:8px">${isGoodItem({row:longTop,dir:'long',score:longTop.long.score,side:longTop.long})?topCard(longTop,longTop.long,'long','롱 1위'):''}${isGoodItem({row:shortTop,dir:'short',score:shortTop.short.score,side:shortTop.short})?topCard(shortTop,shortTop.short,'short','숏 1위'):''}</div>`:''}
  </section>
 
- <section style="margin-top:20px">
+ <section style="margin-top:24px">
  <div class="chiprow" style="margin-top:0">
  <button class="${scanTab==='trend'?'on':''}" style="${scanTab==='trend'?'background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)':''}" onclick="scanTab='trend';render()">추세 종목</button>
  <button class="${scanTab==='arrowPullback'?'on':''}" style="${scanTab==='arrowPullback'?'background:color-mix(in srgb,var(--arrow) 18%,transparent);color:var(--arrow)':'color:var(--arrow)'}" onclick="scanTab='arrowPullback';render()">화살표 눌림 (롱만)${scan&&Array.isArray(scan.arrowPullbackRows)?' '+arrowPullbackRows(200).length:''}</button>
  <button class="${scanTab==='arrowPullback60'?'on':''}" style="${scanTab==='arrowPullback60'?'background:color-mix(in srgb,var(--line60) 18%,transparent);color:var(--line60)':'color:var(--line60)'}" onclick="scanTab='arrowPullback60';render()">60선돌파후 눌림${scan&&Array.isArray(scan.arrowPullbackRows)?' '+arrowPullbackRows(60).length:''}</button>
  <button class="${scanTab==='arrowPullback20'?'on':''}" style="${scanTab==='arrowPullback20'?'background:color-mix(in srgb,var(--line20) 18%,transparent);color:var(--line20)':'color:var(--line20)'}" onclick="scanTab='arrowPullback20';render()">20선돌파후 눌림${scan&&Array.isArray(scan.arrowPullbackRows)?' '+arrowPullbackRows(20).length:''}</button>
  </div>
- ${scanTab==='arrowPullback'?`<h2 style="font-size:16px;margin:12px 0 0">화살표 눌림 재진입 <span class="badge" style="color:#fff;background:var(--arrow)">실전 후보 · 롱만 (숏 제외)</span> <span class="xs dim">검증됨 · 마지막 마감봉 신호만</span></h2>${arrowPullbackListHtml(200)}`:''}
- ${scanTab==='arrowPullback60'?`<h2 style="font-size:16px;margin:12px 0 0">60선돌파후 눌림 <span class="badge" style="color:#fff;background:var(--line60)">실전 후보 · 롱·숏</span> <span class="xs dim">검증됨 · 마지막 마감봉 신호만</span></h2>${arrowPullbackListHtml(60)}`:''}
- ${scanTab==='arrowPullback20'?`<h2 style="font-size:16px;margin:12px 0 0">20선돌파후 눌림 <span class="badge" style="color:#fff;background:var(--line20)">실전 후보 · 롱·숏</span> <span class="xs dim">검증됨 · 마지막 마감봉 신호만</span></h2>${arrowPullbackListHtml(20)}`:''}
+ ${scanTab==='arrowPullback'?`<h2 style="font-size:20px;margin:16px 0 0">화살표 눌림 재진입 <span class="badge" style="color:#fff;background:var(--arrow)">실전 후보 · 롱만 (숏 제외)</span> <span class="xs dim">검증됨 · 마지막 마감봉 신호만</span></h2>${arrowPullbackListHtml(200)}`:''}
+ ${scanTab==='arrowPullback60'?`<h2 style="font-size:20px;margin:16px 0 0">60선돌파후 눌림 <span class="badge" style="color:#fff;background:var(--line60)">실전 후보 · 롱·숏</span> <span class="xs dim">검증됨 · 마지막 마감봉 신호만</span></h2>${arrowPullbackListHtml(60)}`:''}
+ ${scanTab==='arrowPullback20'?`<h2 style="font-size:20px;margin:16px 0 0">20선돌파후 눌림 <span class="badge" style="color:#fff;background:var(--line20)">실전 후보 · 롱·숏</span> <span class="xs dim">검증됨 · 마지막 마감봉 신호만</span></h2>${arrowPullbackListHtml(20)}`:''}
  </section>
  <section style="margin-top:20px;${scanTab!=='trend'?'display:none':''}">
- <h2 style="font-size:16px;margin:0">추세 종목</h2>
+ <h2 style="font-size:20px;margin:0">추세 종목</h2>
  <div class="chiprow">
  ${[['all','방향 전체'],['long','롱 후보'],['short','숏 후보'],['watch','관심 '+watchlist.size]].map(t=>`<button class="${dirFilter===t[0]?'on':''}" style="${dirFilter===t[0]&&t[0]==='long'?'background:color-mix(in srgb,var(--long) 18%,transparent);color:var(--long)':dirFilter===t[0]&&t[0]==='short'?'background:color-mix(in srgb,var(--short) 18%,transparent);color:var(--short)':''}" onclick="dirFilter='${t[0]}';render()">${t[1]}</button>`).join('')}
  </div>
@@ -4976,8 +5036,8 @@ function render(){
  </div>
  <div class="chiprow"><button class="${goldOnly?'on':''}" style="${goldOnly?'background:color-mix(in srgb,var(--gold-strong) 25%,transparent);color:var(--gold);border:1px solid var(--gold-strong)':'color:var(--gold)'}" onclick="goldOnly=!goldOnly;render()">★ 진입 후보만 ${goldOnly?'보는 중':'보기'}</button><button class="${liveOnly?'on':''}" style="${liveOnly?'background:color-mix(in srgb,var(--teal) 25%,transparent);color:var(--teal);border:1px solid var(--teal)':'color:var(--teal)'}" onclick="liveOnly=!liveOnly;render()">◆ 실시간 자리만 (${liveCount}종목)${liveOnly?' 보는 중':''}</button></div>
  ${marketFilter!=='all'&&scan&&!scan.btcRegime?'<p class="small" style="color:var(--warn)">BTC 국면 정보가 없어 시장 필터가 적용되지 않습니다. 다시 스캔하세요.</p>':''}
- <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">
- <input placeholder="종목 검색 (예: SOL)" value="${esc(search)}" style="flex:1;min-width:128px" oninput="search=this.value;clearTimeout(window._qT);window._qT=setTimeout(render,400)">
+ <div class="filter-row">
+ <input placeholder="종목 검색 (예: SOL)" value="${esc(search)}" oninput="search=this.value;clearTimeout(window._qT);window._qT=setTimeout(render,400)">
  <label class="small dim" style="display:flex;gap:8px;align-items:center">최소 점수
  <select onchange="minScore=Number(this.value);render()">${[0,30,40,50,60].map(v=>`<option value="${v}" ${minScore===v?'selected':''}>${v}점</option>`).join('')}</select></label>
  <label class="small dim" style="display:flex;gap:8px;align-items:center">정렬
@@ -4995,6 +5055,10 @@ function render(){
  ${scan?'<p class="xs dim" style="line-height:1.6;margin-top:12px">점수는 확률이 아니라 검토 우선순위입니다 (추세 만점 85, 가중치는 검증 대상 가설). 매매 계획의 손절가는 구조 스윙 또는 2×ATR 무효화 가격입니다. 진입 전 현재가·차트·호가·펀딩 정산 시각을 직접 확인하세요.</p>':''}
  </section>
 
+ ${scan&&longTop&&shortTop&&(isGoodItem({row:longTop,dir:'long',score:longTop.long.score,side:longTop.long})||isGoodItem({row:shortTop,dir:'short',score:shortTop.short.score,side:shortTop.short}))?`<details class="guide"><summary>롱·숏 1위 카드 (참고) <span class="dim" style="float:right">펼치기 ▼</span></summary><div class="body"><div class="grid2">${isGoodItem({row:longTop,dir:'long',score:longTop.long.score,side:longTop.long})?topCard(longTop,longTop.long,'long','롱 1위'):''}${isGoodItem({row:shortTop,dir:'short',score:shortTop.short.score,side:shortTop.short})?topCard(shortTop,shortTop.short,'short','숏 1위'):''}</div></div></details>`:''}
+ <div class="section-head"><h2>⑥ 계산기 · 가이드 · 기록 · 백테스트</h2><p class="small dim">긴 설명은 접어뒀습니다. 필요한 것만 펼쳐 보세요.</p></div>
+ ${positionCalcHtml()}
+ ${guideHtml()}
  ${paperHtml()}
  ${backtestHtml()}
  ${expectancyHtml()}
