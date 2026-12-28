@@ -89,10 +89,13 @@ check("5. 가상 기록/성적표 (paper_trades.json, 내보내기/가져오기)
       "paper_trades.json" in SRC and "가상 진입 성적표" in SRC
       and "기록 내보내기" in SRC and "기록 가져오기" in SRC)
 
-# 6) 백테스트 글자 복사 (추세·화살표 자리·200/60/20선 돌파 눌림)
-check("6. 백테스트 결과 글자 복사 (추세·화살표·돌파 눌림)",
-      SRC.count("결과 글자 복사") >= 5 and "backtestCopyText" in SRC,
-      f"'결과 글자 복사' 버튼 {SRC.count('결과 글자 복사')}개 (5개 이상 필요)")
+# 6) 백테스트 글자 복사 (추세·200/60/20선 돌파 눌림)
+check("6. 백테스트 결과 글자 복사 (추세·돌파 눌림)",
+      "결과 글자 복사" in segment("function arrowPullbackResultHtml(result)")
+      and "결과 글자 복사" in segment("function backtestResultHtml(result)")
+      and "arrowPullbackCopyText(result)" in segment(
+          "function backtestCopyText(result)"),
+      "추세·돌파 눌림 결과에 '결과 글자 복사' 버튼과 복사 분기가 있어야 함")
 
 # 7) 캔들 패턴 배지 (추세·눌림·돌파 카드 + 오늘의 1등, 아이콘 범례)
 pattern_names = ("핀바", "눌림스파이크로우", "더블바텀", "상승플래그돌파",
@@ -369,7 +372,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499"))
-      and 'SCANNER_VERSION = "2026.12.24.40"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.41"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -377,28 +380,36 @@ check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       and "모든 POST 엔드포인트에 출처 검사" in SRC,
       "do_POST 전체에 출처 검사가 있어야 함")
 
-# 11) 화살표 자리 (EMA200 돌파) 백테스트 탭
-check("11a. 화살표 탭·기본값·판정 기준·복사 버튼·쉬운 규칙 설명",
-      all(x in SRC for x in (
-          "화살표 자리 (200선 돌파)", "['arrow','화살표 자리 (200선 돌파)']",
-          "function setBtMode(v)", "if(v==='arrow'||v==='arrowPullback'||v==='arrowPullback60'||v==='arrowPullback20'){bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02}",
-          "캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다",
-          "캔들 돌파만으로는 신호를 만들지 않습니다",
-          "판정 체크리스트 (기준은 결과를 보기 전에 고정)",
-          "거래 30건 이상 + 전체·전반·후반·비용 2배 기대값이 모두 플러스면 통과, 하나라도 아니면 실전 후보 아님",
-          "function verdictOfArrow(result)", "function arrowCopyText(result)",
-          "function arrowResultHtml(result)", "생존편향 경고",
-          "추세강도 15~17.9/30", "추세강도 18~23.9/30", "추세강도 24+/30",
-          "ARROW_TREND_MIN = 15", "ARROW_WARMUP_BARS = 510",
-          'mode not in ("trend", "arrow", "arrowPullback",',
-          '"arrowPullback60", "arrowPullback20")',
-          '365 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 180',
-          '30 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 20'))
-      and "결과 글자 복사" in segment("function arrowResultHtml(result)")
-      and "arrowCopyText(result)" in segment("function backtestCopyText(result)")
-      and "arrowResultHtml(result)" in segment("function backtestResultHtml(result)"),
-      "화살표 모드 선택·기본값(365일/상위30/수수료·슬리피지)·사전 고정 판정 "
-      "기준·판정 체크리스트·결과 글자 복사·생존편향·쉬운 규칙 설명이 있어야 함")
+# 11) 화살표 자리 (200선 돌파) 백테스트 모드 삭제 (525건 -0.081R 실패)
+# 선택지·실행 분기·전용 결과/가이드 문구가 없어야 하고, 눌림 재진입
+# 셋업인 돌파 확인 탐지(arrow_signals)와 공통 판정(verdictOfArrow)은
+# 유지돼야 한다.
+check("11a. 화살표 자리 모드 없음 (선택지·실행·전용 결과/가이드 제거, "
+      "공유 탐지 유지)",
+      all(x not in SRC for x in (
+          "화살표 자리", "['arrow',", "'arrow'", '"arrow"',
+          "function arrowCopyText(result)",
+          "function arrowResultHtml(result)",
+          "bt.mode==='arrow'", "result.mode==='arrow'",
+          'params.get("mode") in ("arrow",',
+          'mode not in ("trend", "arrow",'))
+      and all(x in SRC for x in (
+          "def arrow_signals(candles", "def arrow_pullback_signals(candles",
+          "function verdictOfArrow(result)",
+          "['trend','추세'],['arrowPullback','200선 돌파 눌림'],"
+          "['arrowPullback60','60선 돌파 눌림'],"
+          "['arrowPullback20','20선 돌파 눌림']",
+          "if(v==='arrowPullback'||v==='arrowPullback60'"
+          "||v==='arrowPullback20'){bt.days=365;bt.topN=30;"
+          "bt.fee=0.055;bt.slip=0.02}",
+          'mode not in ("trend", "arrowPullback",',
+          '365 if mode in ("arrowPullback", "arrowPullback60", '
+          '"arrowPullback20") else 180',
+          '30 if mode in ("arrowPullback", "arrowPullback60", '
+          '"arrowPullback20") else 20',
+          "ARROW_TREND_MIN = 15", "ARROW_WARMUP_BARS = 510")),
+      "삭제된 모드 흔적이 없고 추세/200·60·20선 돌파 눌림 선택지와 "
+      "공유 돌파 확인 탐지가 있어야 함")
 
 try:
     sys.path.insert(0, HERE)
@@ -444,11 +455,11 @@ try:
                      f"추세강도14.9={_weak}")
 except Exception as exc:
     _arrow_ok = False
-    _arrow_detail = f"화살표 자가점검 예외: {exc}"
-check("11b. 화살표 신호 자가점검 (롱·숏 대칭, EMA20 미돌파·다음 봉 시가 "
+    _arrow_detail = f"돌파 확인 자가점검 예외: {exc}"
+check("11b. 돌파 확인(공유 셋업) 신호 자가점검 (롱·숏 대칭, EMA20 미돌파·다음 봉 시가 "
       "실패·추세강도 15/30 미만 무신호, EMA200 500봉 창 일치)",
       _arrow_ok, _arrow_detail)
-print(f"   화살표 자가점검 수치: {_arrow_detail}")
+print(f"   돌파 확인 자가점검 수치: {_arrow_detail}")
 
 
 # 12) 화살표 눌림 재진입 백테스트 탭
@@ -466,7 +477,7 @@ check("12a. 200선 돌파 눌림 탭·기본값·판정 기준·복사 버튼·�
           "ARROW_PULLBACK_RESUME_BARS = 18",
           '"pullbackCount"', '"resumeConfirmedCount"',
           '"invalidatedCount"', '"noPullbackCount"', '"noResumeCount"',
-          'params.get("mode") in ("arrow", "arrowPullback",'))
+          'params.get("mode") in ("arrowPullback",'))
       and "결과 글자 복사" in segment("function arrowPullbackResultHtml(result)")
       and "판정 체크리스트 (기준은 결과를 보기 전에 고정)" in segment(
           "function arrowPullbackResultHtml(result)")
@@ -901,7 +912,7 @@ check("16b. 밝은 카드 디자인 + 고정 바/배지/버튼 줄바꿈 (겹침
       "좁은 창 대응, 카드 첫 줄 점수 만점(/85점)이 있어야 함")
 check("16c. 표 가로 스크롤 상자 + 차트 반응형 (넘침 금지)",
       SRC.count('<div class="table-wrap"><table') == SRC.count("<table")
-      and SRC.count("<table") >= 9
+      and SRC.count("<table") >= 8
       and ".table-wrap{overflow-x:auto" in SRC
       and "table.stat{width:100%;min-width:560px" in SRC
       and 'class="chart-svg"' in SRC
