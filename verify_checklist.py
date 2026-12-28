@@ -143,6 +143,104 @@ except Exception as exc:  # 탐지 코드 자체가 깨진 경우도 실패로 �
 check("7d. 패턴 탐지 자가점검 (합성 캔들 핀바/음봉장악형/흑삼병)",
       _selftest_ok, _selftest_detail)
 
+# 8) 실시간 자리 후보 (청록 ◆ 실시간 / 금색 4시간봉 / 둘 다 유효)
+check("8a. 실시간 배지·이중 테두리·필터·가이드 범례",
+      all(x in SRC for x in (
+          "live_temp_candle", "live_candidate_ok", "live_both_valid",
+          "◆ 실시간", "좋은 자리 아직 유효", "4시간봉</span>",
+          "outline:2px solid var(--teal)",
+          "linear-gradient(90deg,var(--gold-strong),var(--teal-strong))",
+          "실시간 자리만 (", "봉 마감 전에 사라질 수",
+          "마감봉 금색이 1순위", "지금 진입자리 좋은 종목 없음",
+          "나머지 후보", "분석글 미리보기(한두 줄)"))
+      and "liveBadgesHtml(top.item)" in segment("function todayTopPickHtml()")
+      and "liveCardStyle(top.item,false)" in segment("function todayTopPickHtml()"),
+      "실시간/금색/둘 다 유효 배지, 이중 테두리, 실시간 필터, 가이드 범례, "
+      "오늘의 1등 이중 표시가 있어야 함")
+check("8b. 카드 방향 (금색 유지·반대 실시간 배지 / 실시간 방향 전환)",
+      "goldDirs" in SRC and "liveDirs" in SRC
+      and "실시간 반대 방향" in SRC and "function pickDir(row)" in SRC,
+      "pickDir가 금색 방향을 유지하고, 금색이 없으면 실시간 방향으로 "
+      "보여줘야 하며 반대 방향 실시간 배지가 있어야 함")
+_rest = segment("function compactRow(")
+check("8c. 나머지 후보 미리보기 + 펼치면 전체 분석글·미니차트 펼침",
+      "restAnalysisLines(item)" in _rest
+      and "-webkit-line-clamp:2" in _rest
+      and "miniChartDetails(row.chart,row.chart1d" in _rest
+      and "<details" not in _rest
+      and "isGoodItem(item)" in SRC and "isFiltering()" in SRC,
+      "나머지 후보는 분석글 미리보기 한두 줄, 펼치면 전체 분석글과 "
+      "미니차트(일봉60+4h80)가 접히지 않고 바로 보여야 함")
+
+try:
+    import math as _math
+    sys.path.insert(0, HERE)
+    import scanner as _sc
+    _bars = []
+    _price = 100.0
+    for _i in range(220):
+        _o = _price
+        _c = 100.0 * _math.exp(0.0005 * _i)
+        _bars.append({"start": _i * _sc.BAR_4H_MS, "open": _o,
+                      "high": max(_o, _c) * 1.004,
+                      "low": min(_o, _c) * 0.996,
+                      "close": _c, "volume": 1000.0})
+        _price = _c
+    _o = _bars[-2]["close"]
+    _c = _o * 0.998
+    _bars[-1] = {"start": _bars[-1]["start"], "open": _o,
+                 "high": _o * 1.001, "low": _c * 0.998,
+                 "close": _c, "volume": 1000.0}
+    _closed_price = _bars[-1]["close"]
+    _vwap = _sc.vwap_of(_bars[-6:], _closed_price)
+
+    def _metrics(bars, price):
+        return _sc.build_metrics({
+            "symbol": "TESTUSDT", "price": price,
+            "change24h": price / _bars[-7]["close"] - 1,
+            "change7d": price / _bars[-43]["close"] - 1,
+            "turnover": 1_000_000, "spreadPct": 0.01,
+            "funding": 0.0, "oiChg": 0.0, "c4h": bars,
+            "c1d": _bars, "vwap": _vwap, "btcChange24h": 0.0})
+
+    _cm = _metrics(_bars, _closed_price)
+    _closed = _sc.score_side(_cm, 1, 50)
+    _live_price = _closed_price + 0.4 * _cm["atrVal"]
+    _temp = _sc.live_temp_candle(_bars, _live_price)
+    _lm = _metrics(_bars + [_temp], _live_price)
+    _live = _sc.score_side(_lm, 1, 50)
+    _move = _sc.live_move_atr(1, _closed_price, _live_price, _cm["atrVal"])
+    _cand = _sc.live_candidate_ok(_live["score"], _live["triggerKind"],
+                                  "aligned", _move)
+    _over_move = _sc.live_move_atr(
+        1, _closed_price, _closed_price + 0.6 * _cm["atrVal"], _cm["atrVal"])
+    _over_cand = _sc.live_candidate_ok(_live["score"], _live["triggerKind"],
+                                       "aligned", _over_move)
+    _live_ok = (
+        50 <= _closed["score"] < 60
+        and 60 <= _live["score"] < 70
+        and _live["triggerKind"] != "돌파" and _cand
+        and _temp["open"] == _closed_price
+        and _temp["close"] == _live_price
+        and _temp["high"] == max(_closed_price, _live_price)
+        and _temp["low"] == min(_closed_price, _live_price)
+        and _temp["volume"] == _bars[-1]["volume"]
+        and not _over_cand
+        and _sc.live_both_valid(True, True, 0.4)
+        and not _sc.live_both_valid(True, True, 0.5)
+        and not _sc.live_both_valid(True, True, -0.5)
+        and not _sc.live_both_valid(True, False, 0.0)
+        and not _sc.live_both_valid(False, True, 0.0))
+    _live_detail = (f"마감 {_closed['score']}점 → 실시간 {_live['score']}점 "
+                    f"({_live['triggerKind']}) 후보={_cand} "
+                    f"과열후보={_over_cand} 이동={_move:.2f}×ATR")
+except Exception as exc:
+    _live_ok = False
+    _live_detail = f"실시간 자가점검 예외: {exc}"
+check("8d. 실시간 계산 자가점검 (마감 50점대→실시간 60점대 후보, "
+      "과열 제외, 둘 다 유효 판정)", _live_ok, _live_detail)
+print(f"   실시간 자가점검 수치: {_live_detail}")
+
 failed = 0
 for name, ok, detail in checks:
     print(("✓ " if ok else "✗ ") + name + ("" if ok else f"  <- {detail}"))
