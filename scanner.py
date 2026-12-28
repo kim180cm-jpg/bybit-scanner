@@ -56,9 +56,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # 12) 화살표 눌림 재진입 백테스트 탭: 화살표 확인 봉 뒤 12봉 안 눌림 +
 #     18봉 안 재개 확인일 때만 신호. 판정 기준은 11번과 같은 사전 고정,
 #     결과 글자 복사(셋업/눌림/확인/제외 수)·누적 R·생존편향 경고.
-#     백테스트 전용이라 실전 스캔·점수·오늘의 1등·가상 기록 무변경
+#     백테스트는 롱·숏 모두 계산한다 (기존 화살표 탭도 그대로 유지)
+# 13) 화살표 눌림 재진입 롱만 실전 후보 (2026-12-28 검증 통과):
+#     365일 상위30 전체 232건 +0.068R·전반 +0.108R·후반 +0.026R·
+#     비용 2배 +0.031R, 롱 96건 +0.198R PF 1.47, 숏 136건 -0.024R로
+#     약해 실전 카드는 롱만 표시한다 (숏 신호는 절대 표시·기록 금지).
+#     재개 확인 봉이 마지막 마감 4시간봉일 때만 카드 표시(오래된 신호
+#     숨김), 분홍 '화살표 눌림' 배지+검증됨 라벨, 진입자리 좋은 종목
+#     전체 카드 그룹 포함, 가상 기록 mode=arrow_pullback 자동 기록.
+#     점수·금색·오늘의 1등 선정은 바꾸지 않는다
+# 14) 20선·60선·200선 돌파 눌림 백테스트 탭: 200선은 기존 화살표
+#     눌림 재진입(규칙·결과 무변경, 이름만 '200선 돌파 눌림' 병기),
+#     60선(확인 EMA20)·20선(확인 EMA10)은 같은 구조로 백테스트만
+#     추가한다. 판정 기준 사전 고정(거래 30건 이상 + 전체·전반·후반·
+#     비용 2배 모두 플러스), 판정 체크리스트·누적 그래프·글자 복사.
+#     검증 통과 전에는 20선·60선을 실전 카드·가상 기록에 넣지 않는다
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.37"
+SCANNER_VERSION = "2026.12.24.38"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -1703,6 +1717,11 @@ ARROW_PULLBACK_TOUCH_BARS = 12
 ARROW_PULLBACK_RESUME_BARS = 18
 ARROW_PULLBACK_TOUCH_ATR = 0.5
 ARROW_PULLBACK_STOP_ATR = 0.5
+# 돌파 눌림 백테스트 선 종류: 기준선(돌파·무효 판정) -> 확인선
+# (돌파 확인·눌림 터치·재개 확인). 200선은 기존 화살표 눌림 재진입
+# 그대로(EMA20 확인), 60선은 EMA20 확인, 20선은 EMA10 확인이다.
+# 60선·20선은 검증 통과 전까지 백테스트 전용이며 실전 카드에 없다.
+ARROW_PULLBACK_LINES = {200: 20, 60: 20, 20: 10}
 
 
 def _rolling_window_ema(closes, period, window=ARROW_EMA_WINDOW):
@@ -1750,8 +1769,15 @@ def arrow_trend_strength(candles, idx, direction):
     return score_side(m, direction, 50)["trend"]
 
 
-def arrow_signals(candles, period_start=None, period_end=None):
+def arrow_signals(candles, period_start=None, period_end=None,
+                  base_period=200, short_period=20):
     """화살표 자리 신호 목록과 제외 카운터.
+
+    base_period/short_period 기본값(200/20)은 기존 화살표 자리와
+    완전히 같다. 60선·20선 돌파 눌림 백테스트는 기준선만 바꿔
+    같은 구조를 재사용한다 (60선: EMA60 돌파 + EMA20 확인,
+    20선: EMA20 돌파 + EMA10 확인). 아래 e200/e20 변수는 각각
+    기준선/확인선 EMA를 뜻한다.
 
     period_start/period_end(ms)가 있으면 확인 봉 j가 그 기간 안에 마감한
     신호만 낸다 (셋업 i는 기간 시작 최대 3봉 전부터 인정). 기간이 없으면
@@ -1760,8 +1786,8 @@ def arrow_signals(candles, period_start=None, period_end=None):
     """
     n = len(candles)
     closes = [c["close"] for c in candles]
-    e20 = _rolling_window_ema(closes, 20)
-    e200 = _rolling_window_ema(closes, 200)
+    e20 = _rolling_window_ema(closes, short_period)
+    e200 = _rolling_window_ema(closes, base_period)
     atr_s = atr_series(candles)
     if period_start is None:
         first_emit = ARROW_WARMUP_BARS
@@ -1817,6 +1843,7 @@ def arrow_signals(candles, period_start=None, period_end=None):
             "atrVal": atr_val, "widthAtr": width_atr,
             "widthOk": ARROW_MIN_WIDTH_ATR <= width_atr <= ARROW_MAX_WIDTH_ATR,
             "ema20": e20[t], "ema200": e200[t],
+            "basePeriod": base_period, "shortPeriod": short_period,
         })
 
     for t in range(start_iter, n):
@@ -1852,7 +1879,8 @@ def arrow_signals(candles, period_start=None, period_end=None):
     return {"signals": signals, **counters}
 
 
-def arrow_pullback_signals(candles, period_start=None, period_end=None):
+def arrow_pullback_signals(candles, period_start=None, period_end=None,
+                           base_period=200, short_period=20):
     """화살표 눌림 재진입 신호 목록과 셋업/눌림/확인/제외 카운터.
 
     기존 화살표 자리 확인 봉 j(EMA20 돌파 + 추세강도 15/30 이상)를
@@ -1870,12 +1898,18 @@ def arrow_pullback_signals(candles, period_start=None, period_end=None):
     최대 42봉, 같은 봉 손절 우선, 수수료·슬리피지·펀딩 포함).
     기간이 있으면 화살표 확인 봉 j와 재개 확인 봉 k가 모두 기간 안에
     마감한 신호만 낸다 (기존 화살표 탭과 같은 기간 기준).
+    base_period/short_period 기본값(200/20)은 기존 규칙 그대로다.
+    60선(EMA60 기준·EMA20 확인)과 20선(EMA20 기준·EMA10 확인)은
+    같은 구조로, 눌림 터치·재개 확인은 확인선, 무효 판정은 기준선
+    반대 마감으로 본다. 아래 e20/e200은 확인선/기준선 EMA다.
     """
-    base = arrow_signals(candles, period_start, period_end)
+    base = arrow_signals(candles, period_start, period_end,
+                         base_period=base_period,
+                         short_period=short_period)
     n = len(candles)
     closes = [c["close"] for c in candles]
-    e20 = _rolling_window_ema(closes, 20)
-    e200 = _rolling_window_ema(closes, 200)
+    e20 = _rolling_window_ema(closes, short_period)
+    e200 = _rolling_window_ema(closes, base_period)
     atr_s = atr_series(candles)
     counters = {
         "setupCount": base["setupCount"],
@@ -1944,6 +1978,7 @@ def arrow_pullback_signals(candles, period_start=None, period_end=None):
                 "widthAtr": width_atr,
                 "widthOk": ARROW_MIN_WIDTH_ATR <= width_atr <= ARROW_MAX_WIDTH_ATR,
                 "ema20": e20[t], "ema200": e200[t],
+                "basePeriod": base_period, "shortPeriod": short_period,
                 "pullbackExtreme": extreme,
             })
             outcome = "confirmed"
@@ -1956,6 +1991,55 @@ def arrow_pullback_signals(candles, period_start=None, period_end=None):
                 counters["noResumeCount"] += 1
     signals.sort(key=lambda x: (x["idx"], x["dir"]))
     return {"signals": signals, **counters}
+
+
+# 화살표 눌림 재진입 실전 후보는 롱만이다 (2026-12-28 폰 백테스트,
+# 365일 상위 30종목: 전체 232건 +0.068R, 전반 +0.108R, 후반 +0.026R,
+# 비용 2배 +0.031R로 판정 기준 통과. 롱 96건 +0.198R PF 1.47,
+# 숏 136건 -0.024R로 약해서 숏은 실전 카드·가상 기록에서 제외한다).
+# 탐지는 백테스트와 같은 arrow_pullback_signals를 그대로 재사용하고,
+# 재개 확인 봉 k가 마지막 마감 4시간봉인 롱 신호만 실전 후보로 낸다
+# (오래된 신호를 계속 띄우지 않음). 계획 손절폭 0.5~2.5×ATR 밖
+# (widthOk=False)도 제외한다. 점수·금색·오늘의 1등에는 넣지 않는다.
+ARROW_PULLBACK_LIVE_BARS = 560  # 워밍업 510 + 확인 봉까지 최대 18봉 여유
+
+
+def arrow_pullback_live_candidate(candles):
+    """실전용 화살표 눌림 롱 후보 1개 또는 None (숏은 절대 반환 안 함).
+
+    candles는 마감 4시간봉 목록이다. 재개 확인 봉이 마지막 봉이고
+    손절폭이 규칙 범위 안인 롱 신호만 인정한다. 같은 봉에서 신호가
+    여럿이면 백테스트에서 먼저 진입했을 가장 이른 화살표 확인 봉
+    셋업을 고른다.
+    """
+    if not candles:
+        return None
+    last_idx = len(candles) - 1
+    found = arrow_pullback_signals(candles)
+    live = [s for s in found["signals"]
+            if s["dir"] == 1 and s["idx"] == last_idx and s["widthOk"]]
+    if not live:
+        return None
+    sig = min(live, key=lambda s: s["arrowIdx"])
+    entry = sig["plannedEntry"]
+    stop = sig["stop"]
+    risk = entry - stop
+    if risk <= 0:
+        return None
+    return {
+        "dir": 1, "status": "confirmed", "idx": sig["idx"],
+        "arrowIdx": sig["arrowIdx"], "touchIdx": sig["touchIdx"],
+        "touchBarsAgo": sig["idx"] - sig["touchIdx"],
+        "signalTime": candles[sig["idx"]]["start"],
+        "touchTime": candles[sig["touchIdx"]]["start"],
+        "arrowTime": candles[sig["arrowIdx"]]["start"],
+        "trend": sig["trend"], "ema20": sig["ema20"],
+        "ema200": sig["ema200"], "atr": sig["atrVal"],
+        "extreme": sig["pullbackExtreme"], "stop": stop,
+        "entry": entry, "tp1": entry + risk, "tp2": entry + 2 * risk,
+        "riskPct": round2(risk / entry * 100) if entry > 0 else None,
+        "stopWidthAtr": round2(sig["widthAtr"]),
+    }
 
 
 def _settled_funding(symbol, bar_close_ms):
@@ -2272,13 +2356,17 @@ def _run_scan_fresh(on_progress, bar_close_ms):
             for attempt in range(2):
                 try:
                     with ThreadPoolExecutor(max_workers=4) as ex:
-                        f_c4h = ex.submit(klines_with_current, t["symbol"], "240", 500, BAR_4H_MS)
+                        f_c4h = ex.submit(klines_with_current, t["symbol"], "240", ARROW_PULLBACK_LIVE_BARS, BAR_4H_MS)
                         f_c1d = ex.submit(klines, t["symbol"], "D", 500, DAY_MS)
                         f_oi = ex.submit(_oi_change_asof, t["symbol"], bar_close_ms)
                         f_fund = ex.submit(_settled_funding, t["symbol"], bar_close_ms)
-                        (c4h, current_candle), c1d, oi_chg, funding = (
+                        (c4h_all, current_candle), c1d, oi_chg, funding = (
                             f_c4h.result(), f_c1d.result(),
                             f_oi.result(), f_fund.result())
+                    # 화살표 눌림 실전 탐지는 워밍업 510봉이 필요해
+                    # 560봉을 받되, 기존 점수·차트·패턴 입력은 예전과
+                    # 같은 최근 500봉(c4h)만 써서 결과가 바뀌지 않게 한다.
+                    c4h = c4h_all[-500:]
                     # 점수 metrics 입력은 4h 최근 500봉으로 차트 EMA와
                     # 통일한다 (EMA200이 차트와 같은 값). 예전 220봉
                     # 기준보다 점수가 바뀔 수 있어 옛 백테스트 수치는
@@ -2316,6 +2404,8 @@ def _run_scan_fresh(on_progress, bar_close_ms):
                         return None
                     pullback = pullback_scan_candidate(c4h[-220:], c1d_recent, price)
                     structure = structure_scan_candidate(c4h[-220:], c1d, price)
+                    # 화살표 눌림 롱만 실전 후보 (숏·오래된 신호 제외)
+                    arrow_pullback = arrow_pullback_live_candidate(c4h_all)
                     # 캔들 패턴: 마지막 마감 4h봉 기준 탐지 (배지 표시와
                     # 오늘의 1등 동률 우선순위 전용, 점수에는 안 들어감).
                     patterns = candle_patterns(c4h)
@@ -2358,7 +2448,9 @@ def _run_scan_fresh(on_progress, bar_close_ms):
                     return {"liveVolumeEstimated": bool(
                                 temp and temp.get("volumeEstimated")),
                             "metrics": metrics, "pullback": pullback,
-                            "structure": structure, "patterns": patterns,
+                            "structure": structure,
+                            "arrowPullback": arrow_pullback,
+                            "patterns": patterns,
                             "livePrice": live_price,
                             "liveMetrics": live_metrics,
                             "chart": mini_chart_data(c4h),
@@ -2559,6 +2651,43 @@ def _run_scan_fresh(on_progress, bar_close_ms):
     structure_rows.sort(key=lambda r: (r["signalBarsAgo"],
                                        -r["turnover24h"]))
 
+    # 화살표 눌림 재진입 롱만 실전 후보: 재개 확인 봉이 마지막 마감
+    # 4시간봉인 롱만 들어온다 (탐지 단계에서 숏·오래된 신호·손절폭
+    # 범위 밖 제외). 점수·금색·오늘의 1등 선정에는 넣지 않는다.
+    arrow_pullback_rows = []
+    for x in scanned:
+        if x is None or not x.get("arrowPullback"):
+            continue
+        m, ap = x["metrics"], x["arrowPullback"]
+        if ap.get("dir") != 1:
+            continue  # 숏은 실전 카드에 절대 나오면 안 된다
+        reason = (
+            f"종가가 EMA200을 위로 넘어 마감한 뒤 EMA20도 EMA200을 "
+            f"위로 돌파(추세강도 {ap['trend']:.1f}/30)했고, "
+            f"{ap['touchBarsAgo']}봉 전 EMA20 근처까지 눌렸다가 "
+            f"마지막 마감봉에서 종가>EMA20 + 직전 봉 고가 돌파 + "
+            f"양봉으로 재개 확인 — 화살표 눌림 롱 신호 확정")
+        arrow_pullback_rows.append({
+            "symbol": m["symbol"], "base": m["symbol"][:-4],
+            "dir": "long", "status": "confirmed", "price": m["price"],
+            "livePrice": x.get("livePrice"),
+            "change24h": round2(m["change24h"] * 100),
+            "turnover24h": x["turnover"],
+            "ema20": ap["ema20"], "ema200": ap["ema200"],
+            "atr": ap["atr"], "trend": ap["trend"],
+            "touchBarsAgo": ap["touchBarsAgo"],
+            "signalTime": ap["signalTime"],
+            "touchTime": ap["touchTime"], "arrowTime": ap["arrowTime"],
+            "entry": ap["entry"], "stop": ap["stop"],
+            "tp1": ap["tp1"], "tp2": ap["tp2"],
+            "riskPct": ap["riskPct"],
+            "stopWidthAtr": ap["stopWidthAtr"],
+            "daily": m["daily"], "reason": reason,
+            "chart": x.get("chart"), "chart1d": x.get("chart1d"),
+            "patterns": x.get("patterns"),
+        })
+    arrow_pullback_rows.sort(key=lambda r: -r["turnover24h"])
+
     try:
         market_external = _market_future.result(timeout=12)
     except Exception:
@@ -2583,6 +2712,7 @@ def _run_scan_fresh(on_progress, bar_close_ms):
         "rows": rows,
         "pullbackRows": pullback_rows,
         "structureRows": structure_rows,
+        "arrowPullbackRows": arrow_pullback_rows,
     }
 
 
@@ -3056,11 +3186,15 @@ def _structure_backtest_result(valid, timeline, period_start, now, params,
 
 def _arrow_backtest_result(valid, timeline, period_start, now, params,
                            universe, failed_symbols, on_progress,
-                           pullback=False):
-    """화살표 자리 / 화살표 눌림 재진입 백테스트. 백테스트 전용 규칙이다.
+                           pullback=False, base_period=200,
+                           short_period=20):
+    """화살표 자리 / 돌파 눌림(200·60·20선) 백테스트.
 
-    pullback=True면 화살표 확인 봉 뒤 눌림+재개 확인 신호만 쓴다
-    (arrow_pullback_signals). 그 외 비용·청산·판정 집계는 동일하다.
+    pullback=True면 확인 봉 뒤 눌림+재개 확인 신호만 쓴다
+    (arrow_pullback_signals). 200선은 기존 화살표 눌림 재진입과
+    같은 규칙·결과이고, 60선·20선은 기준선/확인선만 바꾼 같은
+    구조의 백테스트 전용 규칙이다 (실전 카드에는 넣지 않는다).
+    그 외 비용·청산·판정 집계는 동일하다.
 
     비용 반영은 기존 백테스트와 동일하다: 수수료·슬리피지 왕복 비용 +
     실제 펀딩 정산 히스토리, 기존 simulate_trade 재사용 (1R 절반 익절 +
@@ -3081,7 +3215,9 @@ def _arrow_backtest_result(valid, timeline, period_start, now, params,
     no_pullback_count = 0
     no_resume_count = 0
     for data in valid:
-        found = (arrow_pullback_signals(data["candles"], period_start, now)
+        found = (arrow_pullback_signals(
+                     data["candles"], period_start, now,
+                     base_period=base_period, short_period=short_period)
                  if pullback else
                  arrow_signals(data["candles"], period_start, now))
         sigs = []
@@ -3093,7 +3229,8 @@ def _arrow_backtest_result(valid, timeline, period_start, now, params,
                     sig["plannedEntry"] - sig["stop"]),
                 "targetR": 2, "trend": sig["trend"],
                 "widthOk": sig["widthOk"],
-                "triggerKind": "화살표 눌림 재진입" if pullback else "화살표 자리",
+                "triggerKind": (f"{base_period}선 돌파 눌림" if pullback
+                                else "화살표 자리"),
             })
             signal_count += 1
         all_signals[data["symbol"]] = sigs
@@ -3105,8 +3242,8 @@ def _arrow_backtest_result(valid, timeline, period_start, now, params,
         invalidated_count += found.get("invalidatedCount", 0)
         no_pullback_count += found.get("noPullbackCount", 0)
         no_resume_count += found.get("noResumeCount", 0)
-    on_progress("거래 시뮬레이션 중… (화살표 눌림 재진입)" if pullback
-                else "거래 시뮬레이션 중… (화살표 자리)")
+    on_progress(f"거래 시뮬레이션 중… ({base_period}선 돌파 눌림)"
+                if pullback else "거래 시뮬레이션 중… (화살표 자리)")
 
     trades = []
     counters = {"skippedGap": 0, "unresolved": 0, "skippedStopWidth": 0}
@@ -3152,7 +3289,11 @@ def _arrow_backtest_result(valid, timeline, period_start, now, params,
     equity, max_cum, min_cum = _equity_of(trades)
     tp1 = sum(1 for t in trades if t["tp1Hit"])
     return {
-        "mode": "arrowPullback" if pullback else "arrow",
+        "mode": (("arrowPullback" if base_period == 200
+                  else f"arrowPullback{base_period}")
+                 if pullback else "arrow"),
+        "basePeriod": base_period if pullback else 200,
+        "shortPeriod": short_period if pullback else 20,
         "asOf": iso_now(), "days": params["days"],
         "topN": params["topN"], "minScore": None,
         "feePctPerSide": params["feePctPerSide"],
@@ -3302,13 +3443,18 @@ def run_backtest(params, on_progress):
     timeline = [c["start"] for c in master["candles"]
                 if c["start"] >= period_start and c["start"] + BAR_4H_MS <= now]
 
-    if params.get("mode") in ("arrow", "arrowPullback"):
-        _pb = params.get("mode") == "arrowPullback"
-        on_progress("화살표 눌림 재진입 신호 계산 중…" if _pb
+    if params.get("mode") in ("arrow", "arrowPullback",
+                              "arrowPullback60", "arrowPullback20"):
+        _pb = params.get("mode") != "arrow"
+        _base = {"arrowPullback": 200, "arrowPullback60": 60,
+                 "arrowPullback20": 20}.get(params.get("mode"), 200)
+        on_progress(f"{_base}선 돌파 눌림 신호 계산 중…" if _pb
                     else "화살표 자리 신호 계산 중…")
         return _arrow_backtest_result(
             valid, timeline, period_start, now, params, universe,
-            failed_symbols, on_progress, pullback=_pb)
+            failed_symbols, on_progress, pullback=_pb,
+            base_period=_base,
+            short_period=ARROW_PULLBACK_LINES[_base])
     if params.get("mode") == "structure":
         on_progress("구조전환 체크 4점 신호 계산 중…")
         return _structure_backtest_result(
@@ -3703,6 +3849,48 @@ def paper_record_scan(scan):
             open_keys.add(key)
             seen_structure.add((row["symbol"], row.get("signalTime")))
             added += 1
+        # 화살표 눌림 재진입 롱만 실전 후보: 재개 확인 봉이 마지막
+        # 마감봉인 롱 카드만 기록한다. 숏은 여기서도 다시 거른다
+        # (이전 버전/복원 데이터가 섞여도 숏 기록이 생기면 안 됨).
+        # 진입은 계획 진입가(확인 봉 종가), 판정은 다음 4h 봉부터,
+        # 1R 절반 + 2R 나머지·손절·42봉·같은 봉 손절 우선·비용 포함
+        # (기존 evaluate_paper_trend half1r 판정 재사용). 열린 기록과
+        # 같은 종목·방향이면 중복 기록하지 않고, 같은 신호 봉은 이미
+        # 종료된 기록이 있어도 다시 기록하지 않는다.
+        seen_arrow = {(t["symbol"], t.get("signalTime"))
+                      for t in data["trades"]
+                      if t["mode"] == "arrow_pullback"}
+        for row in scan.get("arrowPullbackRows") or []:
+            if row.get("dir") != "long":
+                continue
+            key = (row["symbol"], "long")
+            if key in open_keys:
+                continue
+            if (row["symbol"], row.get("signalTime")) in seen_arrow:
+                continue
+            entry, stop = row["entry"], row["stop"]
+            risk = abs(entry - stop)
+            if risk <= 0:
+                continue
+            data["trades"].append({
+                "id": f"{entry_ms}-{row['symbol']}-long-arrow_pullback",
+                "mode": "arrow_pullback", "symbol": row["symbol"],
+                "base": row["base"], "dir": "long", "score": None,
+                "arrowTrend": row.get("trend"),
+                "trigger": "화살표 눌림 재진입 롱",
+                "btcAlign": _alignment_label("long", regime),
+                "entryTime": entry_ms, "entry": entry, "stop": stop,
+                "tp1": row["tp1"], "tp2": row["tp2"],
+                "risk": risk, "status": "open", "tp1Hit": False,
+                "exitMode": "half1r",
+                "signalTime": row.get("signalTime"),
+                "entryBarStart": row["signalTime"] + BAR_4H_MS,
+                "exitTime": None, "exitPrice": None, "reason": None,
+                "netR": None,
+            })
+            open_keys.add(key)
+            seen_arrow.add((row["symbol"], row.get("signalTime")))
+            added += 1
         if added:
             _paper_save(data)
     return added
@@ -3818,7 +4006,8 @@ def paper_update(on_progress=None):
             with ThreadPoolExecutor(max_workers=10) as ex:
                 results = list(ex.map(fetch, open_trades))
             for trade, candles, price in results:
-                if trade["mode"] in ("pullback", "stage6", "structure") \
+                if trade["mode"] in ("pullback", "stage6", "structure",
+                                     "arrow_pullback") \
                         and trade.get("entryBarStart"):
                     # 진입 봉(신호 다음 봉)부터 판정한다. 마감된 봉만 들어온다.
                     after = [c for c in candles
@@ -3827,7 +4016,7 @@ def paper_update(on_progress=None):
                     after = [c for c in candles if c["start"] > trade["entryTime"]]
                 if trade["mode"] == "box":
                     outcome = evaluate_paper_box(trade, candles)
-                else:  # trend / ema200 / pullback / stage6 / structure: 손절·2R·42봉, 동시 도달 시 손절 우선
+                else:  # trend / ema200 / pullback / stage6 / structure / arrow_pullback: 손절·1R절반+2R·42봉, 동시 도달 시 손절 우선
                     outcome = evaluate_paper_trend(trade, after)
                 seen_tp1 = trade.pop("_tp1HitSeen", None)
                 trailing_stop = trade.pop("_trailingStop", None)
@@ -3935,6 +4124,13 @@ def _paper_report(data):
         "paperR": stat_of(structure_closed)["expectancyR"],
         "trades": len(structure_closed),
     })
+    arrow_closed = [t for t in closed if t["mode"] == "arrow_pullback"]
+    compare.append({
+        # 2026-12-28 검증값: 롱 96건 +0.198R (숏은 실전 제외)
+        "label": "화살표 눌림 (롱만)", "backtestR": 0.198,
+        "paperR": stat_of(arrow_closed)["expectancyR"],
+        "trades": len(arrow_closed),
+    })
     stage6_closed = [t for t in closed if t["mode"] == "stage6"]
     compare.append({
         "label": "스테이지6 (기존 기록)", "backtestR": None,
@@ -3981,6 +4177,7 @@ def _paper_report(data):
         "byMode": [bucket("추세", trend_closed),
                    bucket("눌림목 (실전 후보)", pullback_closed),
                    bucket("구조전환", structure_closed),
+                   bucket("화살표 눌림 (롱만)", arrow_closed),
                    bucket("스테이지6 (기존 기록)", stage6_closed),
                    bucket("박스 돌파 (기존 기록)", box_closed),
                    bucket("EMA200 눌림 (기존 기록)", ema_closed)],
@@ -4024,7 +4221,8 @@ def paper_reset():
 #  - 새 열린 기록은 같은 종목·방향 열린 기록이 있으면 중복 차단
 #  - 병합 뒤 기존 paper_update 판정 로직으로 다시 판정
 # 기존 스캔 기록·판정 로직은 바꾸지 않는다.
-PAPER_MODES = {"trend", "pullback", "structure", "box", "ema200", "stage6"}
+PAPER_MODES = {"trend", "pullback", "structure", "box", "ema200", "stage6",
+               "arrow_pullback"}
 
 
 def _paper_num(value):
@@ -4066,6 +4264,8 @@ def _paper_normalize_import(raw):
     mode = raw.get("mode") or "trend"
     if mode not in PAPER_MODES:
         return None
+    if mode == "arrow_pullback" and direction != "long":
+        return None  # 화살표 눌림은 롱만 실전 후보 (숏 기록 금지)
     entry_time = _paper_num(raw.get("entryTime"))
     entry = _paper_num(raw.get("entry"))
     stop = _paper_num(raw.get("stop"))
@@ -4240,8 +4440,8 @@ PAGE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>바이비트 선물 종목 스캐너 (파이썬 로컬)</title>
 <style>
-:root{color-scheme:light dark;--bg:#eef1f4;--surface:#fff;--surface2:#f4f6f8;--text:#14181d;--dim:#5d6874;--border:#dde3e9;--accent:#0a8a5f;--on-accent:#fff;--long:#0a8a5f;--short:#d92d3a;--warn:#b7791f;--entry:#0969da;--gold:#9a6b00;--gold-strong:#b8860b;--ema50:#6d28d9;--teal:#0f766e;--teal-strong:#0b5f57}
-@media(prefers-color-scheme:dark){:root{--bg:#0b0e11;--surface:#151a1f;--surface2:#1b2129;--text:#e8ecef;--dim:#8a94a3;--border:#262e38;--accent:#16c784;--on-accent:#04150d;--long:#16c784;--short:#ea3943;--warn:#f0b90b;--entry:#58a6ff;--gold:#f5c542;--gold-strong:#f5c542;--ema50:#a78bfa;--teal:#2dd4bf;--teal-strong:#0f766e}}
+:root{color-scheme:light dark;--bg:#eef1f4;--surface:#fff;--surface2:#f4f6f8;--text:#14181d;--dim:#5d6874;--border:#dde3e9;--accent:#0a8a5f;--on-accent:#fff;--long:#0a8a5f;--short:#d92d3a;--warn:#b7791f;--entry:#0969da;--gold:#9a6b00;--gold-strong:#b8860b;--ema50:#6d28d9;--teal:#0f766e;--teal-strong:#0b5f57;--arrow:#be185d}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0e11;--surface:#151a1f;--surface2:#1b2129;--text:#e8ecef;--dim:#8a94a3;--border:#262e38;--accent:#16c784;--on-accent:#04150d;--long:#16c784;--short:#ea3943;--warn:#f0b90b;--entry:#58a6ff;--gold:#f5c542;--gold-strong:#f5c542;--ema50:#a78bfa;--teal:#2dd4bf;--teal-strong:#0f766e;--arrow:#db2777}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif;font-size:15px}
 main{max-width:768px;margin:0 auto;padding:16px 16px 40px}
 .num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
@@ -4390,8 +4590,10 @@ let scanTab='trend';
 let scanning=false,progress='',scanError=null;
 let restOpen=false,restExpanded=null;
 let bt={mode:'trend',days:180,topN:20,minScore:40,fee:0.055,slip:0.02,running:false,progress:'',error:null,result:null};
-// 화살표 자리·화살표 눌림 재진입 탭 기본값: 365일 · 상위 30종목 · 수수료 편도 0.055% · 슬리피지 편도 0.02%
-function setBtMode(v){bt.mode=v;if(v==='arrow'||v==='arrowPullback'){bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02}render()}
+// 화살표 자리·돌파 눌림(200/60/20선) 탭 기본값: 365일 · 상위 30종목 · 수수료 편도 0.055% · 슬리피지 편도 0.02%
+function setBtMode(v){bt.mode=v;if(v==='arrow'||v==='arrowPullback'||v==='arrowPullback60'||v==='arrowPullback20'){bt.days=365;bt.topN=30;bt.fee=0.055;bt.slip=0.02}render()}
+const arrowLineOf=result=>({base:(result&&result.basePeriod)||200,short:(result&&result.shortPeriod)||20});
+const arrowPullbackTitle=result=>{const{base}=arrowLineOf(result);return base===200?'200선 돌파 눌림 (화살표 눌림 재진입)':base+'선 돌파 눌림'};
 let exp={win:40,avgWin:2,avgLoss:1,cost:0.05};
 
 function sizing(){const a=sizingText.account.trim()===''?null:Number(sizingText.account);const fx=Number(sizingText.fx);return{accountUsdt:a!==null&&isFinite(a)&&a>0?a:null,riskPct:Number(sizingText.risk),leverage:Number(sizingText.leverage),fxRate:isFinite(fx)&&fx>0?fx:null}}
@@ -4418,9 +4620,10 @@ const againstStripe=(dir)=>isAgainst(dir)?'box-shadow:inset 5px 0 0 var(--short)
 // 추세강도 강조: 추세 점수 24/30(80%) 이상이면 보라색 배지 (금색 ★·BTC 역행 빨강과 구분)
 function trendStrengthBadge(side){if(!side||!(side.trend>=24))return'';const very=side.trend>=27;const label=very?'추세강도 매우 강함':'추세강도 강함';return `<span class="badge" style="color:${very?'#fff':'var(--ema50)'};background:${very?'var(--ema50)':'color-mix(in srgb,var(--ema50) 20%,transparent)'};border:1px solid var(--ema50);font-size:12px;padding:3px 8px;font-weight:800">${label} ${fmtScore(side.trend)}/30</span>`}
 // 통과 방식 배지 (표시 전용): 추세/눌림/돌파 중 어떤 조건으로 뽑혔는지 카드 상단에 표시
-function passModeBadge(mode){const m={trend:['추세','var(--gold)','#111'],pullback:['눌림','var(--accent)','#fff'],structure:['돌파','var(--entry)','#fff']}[mode];if(!m)return'';return `<span class="badge" data-pass-mode="${mode}" style="color:${m[2]};background:${m[1]};border:1px solid ${m[1]};font-size:12px;padding:3px 9px;font-weight:800">${m[0]}</span>`}
-// 라벨: 추세/눌림/돌파=검증됨(재검증 필요), 실시간·패턴·시장=참고용, 50점대=관찰 중
-const verifiedLabel=mode=>`<span class="badge" style="color:var(--dim);background:var(--surface2);border:1px solid var(--border)">검증됨(재검증 필요)</span>`;
+function passModeBadge(mode){const m={trend:['추세','var(--gold)','#111'],pullback:['눌림','var(--accent)','#fff'],structure:['돌파','var(--entry)','#fff'],arrow_pullback:['화살표 눌림','var(--arrow)','#fff']}[mode];if(!m)return'';return `<span class="badge" data-pass-mode="${mode}" style="color:${m[2]};background:${m[1]};border:1px solid ${m[1]};font-size:12px;padding:3px 9px;font-weight:800">${m[0]}</span>`}
+// 라벨: 추세/눌림/돌파=검증됨(재검증 필요), 화살표 눌림 롱만=검증됨
+// (2026-12-28 검증), 실시간·패턴·시장=참고용, 50점대=관찰 중
+const verifiedLabel=mode=>`<span class="badge" style="color:var(--dim);background:var(--surface2);border:1px solid var(--border)">${mode==='arrow_pullback'?'검증됨':'검증됨(재검증 필요)'}</span>`;
 const refLabel=txt=>`<span class="badge" style="color:var(--dim);background:var(--surface2);border:1px dashed var(--dim)">${txt||'참고용'}</span>`;
 
 // --- 캔들 패턴 배지 (마감 4시간봉 기준, 점수 무변경) ---
@@ -4596,12 +4799,20 @@ function compactRow(item,rank){const{row,side,dir}=item;const dirColor=dir==='lo
  </div>`:''}
  </li>`}
 function itemsListHtml(items){
- if(isFiltering()||items.length===0)return `<ul class="rows">${items.map((item,i)=>rowCard(item,i+1)).join('')}</ul>`;
+ const arrowRows=arrowPullbackRows();
+ if(isFiltering()||items.length===0){
+  // 필터 중에도 화살표 눌림 롱 카드는 조건에 맞으면 함께 보여준다
+  // (숏 필터·금색만·실시간만에서는 숨김, 검색·관심·BTC 필터 반영).
+  const q=search.trim().toUpperCase();
+  const showArrow=dirFilter!=='short'&&!goldOnly&&!liveOnly;
+  const arrowShown=showArrow?arrowRows.filter(r=>(!q||r.symbol.includes(q))&&(dirFilter!=='watch'||watchlist.has(r.symbol))&&(marketFilter==='all'||!scan||!scan.btcRegime||(marketFilter==='hideAgainst')!==(btcAlignment('long',scan.btcRegime.kind)==='against'))):[];
+  return `<ul class="rows">${items.map((item,i)=>rowCard(item,i+1)).join('')}${arrowShown.map((row,i)=>arrowPullbackCard(row,items.length+i+1)).join('')}</ul>`}
  const primary=[],rest=[];
  items.forEach((item,i)=>{(isGoodItem(item)?primary:rest).push([item,i+1])});
- const primaryHtml=primary.length
-  ?`<p class="xs dim" style="margin:0 0 8px">진입자리 좋은 종목 ${primary.length}종목만 전체 카드로 표시 (마감 금색 · ◆ 실시간 · 둘 다 유효)${rest.length?` · 나머지 후보 ${rest.length}개는 접어뒀습니다`:''}</p><ul class="rows">${primary.map(([item,rank])=>rowCard(item,rank)).join('')}</ul>`
-  :`<div class="card" style="padding:18px;text-align:center;border:1px dashed var(--dim)"><p style="margin:0;font-size:17px;font-weight:700">지금 진입자리 좋은 종목 없음</p><p class="small dim" style="margin:6px 0 0;line-height:1.6">마감 금색 후보도, ◆ 실시간 후보도 없습니다. 무리해서 들어가지 말고 기다리세요. 나머지 후보는 아래 묶음에서 간단히 볼 수 있습니다.</p></div>`;
+ const goodCount=primary.length+arrowRows.length;
+ const primaryHtml=goodCount
+  ?`<p class="xs dim" style="margin:0 0 8px">진입자리 좋은 종목 ${goodCount}종목만 전체 카드로 표시 (마감 금색 · ◆ 실시간 · 둘 다 유효 · 화살표 눌림 롱만)${rest.length?` · 나머지 후보 ${rest.length}개는 접어뒀습니다`:''}</p><ul class="rows">${primary.map(([item,rank])=>rowCard(item,rank)).join('')}${arrowRows.map((row,i)=>arrowPullbackCard(row,primary.length+i+1)).join('')}</ul>`
+  :`<div class="card" style="padding:18px;text-align:center;border:1px dashed var(--dim)"><p style="margin:0;font-size:17px;font-weight:700">지금 진입자리 좋은 종목 없음</p><p class="small dim" style="margin:6px 0 0;line-height:1.6">마감 금색 후보도, ◆ 실시간 후보도, 화살표 눌림 롱 후보도 없습니다. 무리해서 들어가지 말고 기다리세요. 나머지 후보는 아래 묶음에서 간단히 볼 수 있습니다.</p></div>`;
  if(rest.length===0)return primaryHtml;
  return `${primaryHtml}
  <button class="btn-outline" style="width:100%;margin-top:10px" onclick="restOpen=!restOpen;render()">${restOpen?'나머지 후보 '+rest.length+'개 접기 ▲':'나머지 후보 '+rest.length+'개 펼치기 ▼'}</button>
@@ -4734,8 +4945,8 @@ function tradePlan(row,side,dir,compact){const entry=row.price;const sign=dir===
 
 function scoreBar(parts,penalty,color){return `<div class="scorebar"><div class="track">${parts.map((p,i)=>`<div style="width:${p[0]/85*100}%;background:${color};opacity:${1-i*0.16}" title="${p[0]}/${p[1]}"></div>`).join('')}</div>${penalty>0.5?`<span class="num xs" style="color:var(--warn)">감점 -${penalty.toFixed(0)}</span>`:''}</div>`}
 function guideHtml(){return `<details class="guide"><summary>매매법과 종목 보는 법 ${hl('var(--long)','롱')} ${hl('var(--short)','숏')} ${hl('var(--warn)','주의')} <span class="dim" style="float:right">펼치기 ▼</span></summary><div class="body">
-<p class="note"><b style="color:var(--text)">라벨 읽는 법</b> — 추세·눌림·돌파는 ${hl('var(--accent)','검증됨(재검증 필요)')}, 실시간·패턴·시장은 ${hl('var(--dim)','참고용')}, 50점대는 ${hl('var(--dim)','관찰 중')}입니다. 절반익절(1R 절반 + 2R 나머지)·EMA500·펀딩 간격 연환산으로 방식이 바뀌어, 아래 옛 백테스트 수치는 모두 <b style="color:var(--text)">옛 방식 수치 — 재검증 필요</b>입니다. 검증 통과 문구도 옛 방식 기준입니다.</p>
-<p class="note"><b style="color:var(--text)">운영 순서</b> — ${hl('var(--gold)','1순위: 추세 금색 ★ 진입 후보')} → ${hl('var(--accent)','2순위: 눌림목 실전 후보')} (A등급부터) → ${hl('var(--entry)','3순위: 구조전환')} (체크 4점 강함만) 순으로 봅니다. <b style="color:var(--text)">같은 종목을 여러 모드로 중복 진입하지 마세요</b> (한 종목 한 포지션). <b style="color:var(--text)">후보가 없으면 쉬는 게 정답입니다</b> — 없는 날 억지로 찾지 마세요. 카드 위 <b style="color:var(--text)">추세·눌림·돌파 배지</b>는 그 종목이 어떤 조건으로 뽑혔는지 알려줍니다 (오늘의 1등은 추세입니다). 돌파는 가격이 직전 꼭짓점을 종가로 넘어서는 순간을 잡는 방식입니다.</p>
+<p class="note"><b style="color:var(--text)">라벨 읽는 법</b> — 추세·눌림·돌파는 ${hl('var(--accent)','검증됨(재검증 필요)')}, 화살표 눌림 롱만은 ${hl('var(--arrow)','검증됨')}(2026-12-28 검증), 실시간·패턴·시장은 ${hl('var(--dim)','참고용')}, 50점대는 ${hl('var(--dim)','관찰 중')}입니다. 절반익절(1R 절반 + 2R 나머지)·EMA500·펀딩 간격 연환산으로 방식이 바뀌어, 아래 옛 백테스트 수치는 모두 <b style="color:var(--text)">옛 방식 수치 — 재검증 필요</b>입니다. 검증 통과 문구도 옛 방식 기준입니다.</p>
+<p class="note"><b style="color:var(--text)">운영 순서</b> — ${hl('var(--gold)','1순위: 추세 금색 ★ 진입 후보')} → ${hl('var(--accent)','2순위: 눌림목 실전 후보')} (A등급부터) → ${hl('var(--entry)','3순위: 구조전환')} (체크 4점 강함만) 순으로 봅니다. <b style="color:var(--text)">같은 종목을 여러 모드로 중복 진입하지 마세요</b> (한 종목 한 포지션). <b style="color:var(--text)">후보가 없으면 쉬는 게 정답입니다</b> — 없는 날 억지로 찾지 마세요. 카드 위 <b style="color:var(--text)">추세·눌림·돌파·화살표 눌림 배지</b>는 그 종목이 어떤 조건으로 뽑혔는지 알려줍니다 (오늘의 1등은 추세입니다). 돌파는 가격이 직전 꼭짓점을 종가로 넘어서는 순간을 잡는 방식이고, ${hl('var(--arrow)','화살표 눌림 롱만')}은 200선을 뚫은 뒤 눌렸다가 다시 오르는 롱 신호만 따로 보는 실전 후보로 진입자리 좋은 종목 그룹에 함께 표시됩니다 (숏은 약해서 제외, 오늘의 1등 선정·점수·금색 기준은 그대로입니다).</p>
 <h2>0. 오늘 시장 종합 분석 (맨 위 카드)</h2>
 <p>스캔하면 BTC 배너보다 먼저 <b style="color:var(--text)">오늘 시장</b> 카드가 뜹니다. BTC 방향, BTC 도미넌스(전체 시총에서 비트코인이 차지하는 비율 — 내리면서 토탈이 오르면 알트로 돈이 옮겨가는 쪽), 토탈 시총과 24시간 변화, 전체 거래량, 스캔 알트 중 24시간 상승 종목 비율, 공포·탐욕 지수(0 극단적 공포 ~ 100 극단적 탐욕), 변동성(종목 중앙 4시간봉 ATR)을 종합해 <b style="color:var(--text)">롱 우세 / 숏 우세 / 방향 혼조·쉬는 날</b> 결론을 강조 글씨로 보여줍니다. 변동성이 매우 크거나, 변동성이 크면서 심리까지 극단이면 방향보다 <b style="color:var(--text)">쉬는 날</b>을 먼저 말합니다. 외부 데이터(CoinGecko·Alternative.me)를 못 가져오면 그 항목만 빼고 표시합니다. 이 카드는 시장 분위기 <b style="color:var(--text)">참고 표시 전용</b>이라 종목 점수·금색·오늘의 1등 선정에는 들어가지 않고, 공포탐욕·도미넌스는 검증된 진입 규칙이 아닙니다.</p>
 <h2>1. 매매법 — 컨플루언스 채점</h2>
@@ -4758,7 +4969,7 @@ function guideHtml(){return `<details class="guide"><summary>매매법과 종목
 <li><b style="color:var(--text)">점수 구간과 색깔</b> — ${hl('var(--gold)','★ 금색 진입 후보')}는 60–69점이면서 BTC 역행이 아니고 돌파 트리거가 아닌 종목입니다. 60점대라도 역행·돌파면 연한 금색에 이유가 붙고, ${hl('#e07b00','70점 이상은 과확장 주의')}(주황), ${hl('var(--dim)','50–59점은 관찰 중')}(회색)입니다. 점수가 높다고 무조건 좋은 게 아닙니다.</li>
 <li><b style="color:var(--text)">일봉 흐름 한 줄</b> — 모든 카드에 일봉 EMA20/50 배열과 마감 종가 위치, 기울기를 쉬운 말로 보여줍니다. ${hl('var(--long)','4시간봉과 같은 방향이면 우호적')}, ${hl('var(--short)','반대면 빨간 경고')}로 반등·휩쏘 가능성을 알립니다. 점수에는 반영하지 않는 표시입니다.</li>
 <li><b style="color:var(--text)">실시간 자리 (청록 ◆ · 참고용)</b> — 실시간 거래량은 진행분 환산(진행 중 봉 거래량을 경과시간 비율로 환산, 상한 직전봉 3배; 못 구하면 직전봉 값 사용)으로 계산합니다. 지금 가격으로 봉이 마감한다고 가정해 같은 방식으로 다시 계산한 점수가 60–69점이고, BTC 역행이 아니고, 돌파 트리거가 아니고, 현재가가 마감 종가에서 방향 쪽 0.5×ATR 이상 과열되지 않고, EMA20에서도 방향 쪽 1.5×ATR 이상 벌어지지 않았으면(너무 올라간 롱·너무 내려간 숏은 실시간 과열 보류로 제외) ${hl('var(--teal)','◆ 실시간 후보')}입니다. 마감 점수가 낮아 카드 방향이 반대였던 종목도 실시간 방향 카드로 보여줍니다. 반대로 마감 금색 방향과 실시간 후보 방향이 반대면 금색 카드를 유지하고 작은 청록 배지로 반대 방향 실시간 점수만 알립니다.</li>
-<li><b style="color:var(--text)">좋은 자리만 먼저 보기</b> — 기본 화면에는 진입자리 좋은 종목(${hl('var(--gold)','마감 금색')} · ${hl('var(--teal)','◆ 실시간')} · 둘 다 유효)만 전체 카드로 바로 뜨고, 나머지(60점대 주의·관찰·약함 등)는 "나머지 후보 N개" 한 묶음으로 접혀 있습니다. 묶음을 펼치면 종목명과 왜 후보인지 분석글 미리보기(한두 줄)가 보이고, 각 종목을 펼치면 전체 분석글과 미니차트(일봉 60일 + 4시간봉 80봉)가 접히지 않고 바로 나옵니다. 좋은 종목이 없으면 "지금 진입자리 좋은 종목 없음"이라고 표시합니다. 검색·필터·관심종목을 쓸 때는 해당 결과가 기존처럼 전체 카드로 보입니다. 순위와 정렬은 그대로입니다.</li>
+<li><b style="color:var(--text)">좋은 자리만 먼저 보기</b> — 기본 화면에는 진입자리 좋은 종목(${hl('var(--gold)','마감 금색')} · ${hl('var(--teal)','◆ 실시간')} · 둘 다 유효 · ${hl('var(--arrow)','화살표 눌림 롱만')})만 전체 카드로 바로 뜨고, 나머지(60점대 주의·관찰·약함 등)는 "나머지 후보 N개" 한 묶음으로 접혀 있습니다. 묶음을 펼치면 종목명과 왜 후보인지 분석글 미리보기(한두 줄)가 보이고, 각 종목을 펼치면 전체 분석글과 미니차트(일봉 60일 + 4시간봉 80봉)가 접히지 않고 바로 나옵니다. 좋은 종목이 없으면 "지금 진입자리 좋은 종목 없음"이라고 표시합니다. 검색·필터·관심종목을 쓸 때는 해당 결과가 기존처럼 전체 카드로 보입니다. 순위와 정렬은 그대로입니다.</li>
 <li><b style="color:var(--text)">왜 후보인가</b> — ★ 금색 카드에는 큰 흐름·점수 강점·자리·손절폭·주의점을 3~4줄로 자동 정리해 보여줍니다. 후보 설명일 뿐 추천이 아닙니다.</li>
 <li><b style="color:var(--text)">오늘의 1등 종목 판정</b> — BTC 배너 바로 아래 카드입니다. 금색 ★ 후보 중 아래 6체크 통과 수가 가장 많은 1개를 골라(통과 수가 같으면 패턴 겹침 있는 쪽, 그다음 점수·일봉 흐름 일치·BTC 방향을 종합한 선정 점수, 그래도 같으면 거래대금 순), ① BTC 방향 일치(순행/횡보 통과, 역행 실패) ② 일봉 흐름 일치 ③ 60–69점 ④ 손절폭 0.5~2.5×ATR + 2R 공간 ⑤ 펀딩 연환산 30% 이하 ⑥ EMA20 거리 2.5×ATR 이하, 6개 규칙 숫자로만 판정합니다. 전부 통과하면 진입 판정과 진입가·손절가·1R/2R·계산기 수량이 나오고, 하나라도 실패하면 보류와 실패 이유가 나옵니다. 6체크 통과해도 현재가가 마감 종가에서 0.5×ATR 이상 벗어나면 과열·이탈로 보류합니다. 금색 후보가 없으면 "오늘은 후보 없음, 쉬세요"가 결론입니다. 선정 점수와 판정은 확률·추천 단정이 아닙니다.</li>
 <li><b style="color:var(--text)">방향</b> — ${hl('var(--long)','롱(초록)')}은 상승 쪽, ${hl('var(--short)','숏(빨강)')}은 하락 쪽 채점이 높다는 뜻입니다.</li>
@@ -4767,7 +4978,7 @@ function guideHtml(){return `<details class="guide"><summary>매매법과 종목
 <li>${hl('var(--accent)','2R 목표')}는 손절 거리의 2배 지점입니다. 도달을 보장하지 않습니다.</li>
 <li><b style="color:var(--text)">매매 계획</b> — ${hl('var(--entry)','추천 진입가(파랑)')}는 마감 종가 기준, ${hl('var(--short)','손절가(빨강)')}는 무효화 가격, ${hl('var(--long)','익절 1R·2R(초록)')}는 손절폭의 1배·2배 지점이라 손익비는 1:2입니다. 손절폭 15% 이상이면 노란 경고가 뜨니 포지션을 줄이거나 제외를 검토하세요.</li>
 <li>${hl('var(--warn)','⚠ 펀딩·OI 경고(노랑)')}는 한쪽으로 쏠린 과열 신호입니다.</li>
-<li><b style="color:var(--text)">미니 차트</b> — 추세·눌림목·구조전환 모든 종목 카드에 접지 않고 항상 바로 표시됩니다. 위에 일봉 최근 60일 캔들(마감 종가 점선만 표시, 큰 흐름 확인용), 아래에 최근 4시간봉 80봉 캔들이 보입니다. 두 차트 모두 <span style="color:#e07b00;font-weight:700">EMA20(주황)</span>·<span style="color:#8b5cf6;font-weight:700">EMA50(보라)</span>·<span style="background:#333;color:#fff;border-radius:3px;padding:0 4px;font-weight:700">EMA200(흰선)</span> 선이 있고, 상장 초기처럼 데이터가 모자란 종목은 EMA200 선이 늦게 시작하거나 없을 수 있습니다. 4h 차트에는 ${hl('var(--entry)','진입(파랑)')}·${hl('var(--short)','손절(빨강)')} 가로선만 오른쪽 가격 라벨과 함께 한눈에 보입니다. 글보다 차트로 자리(눌림인지 과확장인지, 손절까지 거리)를 먼저 확인하세요. 점수 계산의 EMA도 차트와 같은 최근 500봉 기준으로 통일했습니다 (예전 220봉 기준보다 점수가 바뀔 수 있어 옛 수치는 재검증 필요). 눌림목·구조전환 탐지 입력은 기존 220봉 그대로입니다.</li></ul>
+<li><b style="color:var(--text)">미니 차트</b> — 추세·눌림목·구조전환·화살표 눌림 모든 종목 카드에 접지 않고 항상 바로 표시됩니다. 위에 일봉 최근 60일 캔들(마감 종가 점선만 표시, 큰 흐름 확인용), 아래에 최근 4시간봉 80봉 캔들이 보입니다. 두 차트 모두 <span style="color:#e07b00;font-weight:700">EMA20(주황)</span>·<span style="color:#8b5cf6;font-weight:700">EMA50(보라)</span>·<span style="background:#333;color:#fff;border-radius:3px;padding:0 4px;font-weight:700">EMA200(흰선)</span> 선이 있고, 상장 초기처럼 데이터가 모자란 종목은 EMA200 선이 늦게 시작하거나 없을 수 있습니다. 4h 차트에는 ${hl('var(--entry)','진입(파랑)')}·${hl('var(--short)','손절(빨강)')} 가로선만 오른쪽 가격 라벨과 함께 한눈에 보입니다. 글보다 차트로 자리(눌림인지 과확장인지, 손절까지 거리)를 먼저 확인하세요. 점수 계산의 EMA도 차트와 같은 최근 500봉 기준으로 통일했습니다 (예전 220봉 기준보다 점수가 바뀔 수 있어 옛 수치는 재검증 필요). 눌림목·구조전환 탐지 입력은 기존 220봉 그대로입니다.</li></ul>
 <p class="note">${hl('var(--gold)','왜 금색이 60점대인가')} 365일·상위 30종목 백테스트에서 60–69점은 기대값 <b style="color:var(--text)">+0.109R(PF 1.19)</b>로 전반·후반 모두 플러스였고, 70점 이상은 +0.057R로 절반 수준, 50점대는 −0.047R로 마이너스였습니다. 돌파 트리거도 −0.020R로 약해서 (옛 방식 수치 — 재검증 필요), 60점대라도 돌파면 금색에서 뺍니다. 다만 과거 백테스트 결과일 뿐 <b style="color:var(--text)">수익 보장이 아닙니다</b>. 금색이어도 손절·수량 규칙은 그대로 지키세요.</p>
 <h2>3. 제거한 모드 — 검증 결과 기록</h2>
 <ul>
@@ -4806,20 +5017,31 @@ function guideHtml(){return `<details class="guide"><summary>매매법과 종목
 <li><b style="color:var(--text)">판정 결과 (기준은 미리 정함)</b> — 체크 4점 기대값이 ${hl('var(--long)','전반·후반 모두 플러스')}이고 ${hl('var(--long)','비용 2배에서도 플러스')}면 실전 후보로 정해뒀고, 최종 재검증이 기준을 통과했습니다 (옛 방식 검증 통과, 새 방식 재검증 필요). 거래 30건 미만 구간은 표본 부족으로 표시합니다. 백테스트 본 결과 전체가 체크 4점 전용이라, 이어짐/바뀜/횡보 돌파 종류별 성적만 따로 분해해 봅니다.</li>
 <li><b style="color:var(--text)">가상 진입 기록</b> — 표시된 체크 4점 후보만 종류·체크점수와 함께 성적표에 "구조전환"으로 새로 기록합니다 (마감 종가 진입, 다음 4시간봉부터 판정, 열린 기록과 같은 종목·방향이거나 같은 신호 봉이면 중복 기록 안 함). 기존 구조전환 기록(3점 이하 포함)은 지우지 않고 원래 규칙으로 계속 판정합니다.</li>
 </ul>
-<h2>7. 캔들 패턴 배지 — 패턴 겹침</h2>
-<p>추세·눌림·돌파 <b style="color:var(--text)">모든 종목 카드</b>에, 마지막 <b style="color:var(--text)">마감 4시간봉</b> 기준으로 카드 방향과 <b style="color:var(--text)">같은 방향 패턴</b>이 보이면 모양 아이콘과 함께 <b style="color:var(--text)">"패턴 겹침 · 패턴 이름"</b> 배지가 붙습니다. 반대 방향 패턴만 있으면 노란 <b style="color:var(--text)">"참고 경고 · 반대 패턴 (진입 금지 아님)"</b> 배지가 붙습니다 — 참고만 하라는 뜻이지 진입 금지가 아닙니다.</p>
-<p class="note"><b style="color:var(--text)">검증 기록</b> — 금색 추세 후보 기준 365일 백테스트에서 패턴 겹침 <b style="color:var(--text)">564건 기대값 +0.134R</b>, 패턴 없음 <b style="color:var(--text)">866건 +0.079R</b> (옛 방식 수치 — 재검증 필요)이었고 전반·후반·비용 2배 모두 플러스라 판정 기준을 통과했습니다 (옛 방식 검증 통과, 새 방식 재검증 필요). 그래서 오늘의 1등은 6체크 통과 수가 같으면 패턴 겹침 있는 쪽을 먼저 고릅니다. <b style="color:var(--text)">점수 자체는 바꾸지 않습니다</b> (금색 60–69점 구간 그대로). 검증은 금색 추세 후보 기준이며, 눌림목·돌파(구조전환) 카드의 패턴 배지는 같은 탐지를 붙인 <b style="color:var(--text)">참고 표시</b>입니다.</p>
+<h2>7. 화살표 눌림 재진입 ${hl('var(--arrow)','실전 후보 (롱만 · 숏 제외 · 검증됨)')}</h2>
+<p>쉽게 말해 <b style="color:var(--text)">"200선을 뚫은 직후 바로 따라 들어가지 않고, 20선 근처까지 눌렸다가 다시 위로 마감할 때만 롱으로 보는"</b> 규칙입니다. 카드에는 분홍 <b style="color:var(--text)">화살표 눌림 배지</b>와 <b style="color:var(--text)">검증됨</b> 라벨이 붙고, 진입자리 좋은 종목 그룹과 화살표 눌림 탭에 함께 표시됩니다.</p>
+<p class="note"><b style="color:var(--text)">검증 기록 (2026-12-28)</b> — 365일 상위 30종목 백테스트에서 전체 <b style="color:var(--text)">232건 기대값 +0.068R · 전반 +0.108R · 후반 +0.026R · 비용 2배 +0.031R</b>로 사전 판정 기준(거래 30건 이상 + 전체·전반·후반·비용 2배 모두 플러스)을 통과했습니다. 다만 <b style="color:var(--long)">롱은 96건 +0.198R PF 1.47</b>로 좋았고 <b style="color:var(--short)">숏은 136건 -0.024R로 약해서, 실전 카드는 롱만 표시하고 숏 신호는 나오지 않습니다</b>. 과거 결과일 뿐 수익 보장은 아닙니다.</p>
+<ul>
+<li><b style="color:var(--text)">신호 규칙 (롱만, 4시간 마감봉)</b> — 종가가 EMA200을 위로 처음 넘어 마감한 봉 + 다음 봉 시가도 EMA200 위 + 그 봉부터 3봉 안에 EMA20이 EMA200을 위로 돌파하고 종가도 EMA200 위인 확인 봉 + 확인 봉 추세강도 15/30 이상이어야 합니다. 그 뒤 12봉 안에 저가가 EMA20+0.5×ATR 이하로 내려오는 눌림 터치가 오고(그 사이 종가가 EMA200 아래로 마감하면 무효), 터치 봉 다음 봉부터 18봉 안에 종가&gt;EMA20 + 종가&gt;직전 봉 고가 + 양봉인 재개 확인 봉이 나오면 신호입니다. EMA는 최근 500봉 창, ATR은 ATR14 기존 정의입니다.</li>
+<li><b style="color:var(--text)">표시 시점</b> — 재개 확인 봉이 <b style="color:var(--text)">마지막 마감 4시간봉일 때만</b> 카드가 뜹니다. 다음 봉이 마감되면 오래된 신호는 사라지니, 카드가 보일 때가 확인 직후입니다.</li>
+<li><b style="color:var(--text)">진입·손절·익절</b> — 진입은 재개 확인 봉 다음 봉 시가 기준입니다 (카드 진입가는 확인 봉 종가). 손절은 눌림 구간 저점 -0.5×ATR, 계획 진입가 기준 손절폭이 0.5~2.5×ATR 밖이면 제외합니다. 익절은 1R 절반 + 2R 나머지, 최대 42봉(7일) 시간청산, 같은 봉에서 손절과 익절에 둘 다 닿으면 손절 우선입니다.</li>
+<li><b style="color:var(--text)">점수·오늘의 1등과 무관</b> — 화살표 눌림은 추세 점수·금색 60–69점·오늘의 1등 선정에 들어가지 않습니다. 같은 종목을 추세·눌림목·구조전환과 중복 진입하지 마세요.</li>
+<li><b style="color:var(--text)">가상 진입 기록</b> — 표시된 롱 후보만 성적표에 "화살표 눌림 (롱만)"으로 따로 기록합니다 (확인 봉 종가 진입, 다음 4시간봉부터 판정, 열린 기록과 같은 종목·방향이거나 같은 신호 봉이면 중복 기록 안 함, 비용 포함).</li>
+<li><b style="color:var(--text)">60선·20선 돌파 눌림은 백테스트만</b> — 백테스트 모드에 <b style="color:var(--text)">200선 돌파 눌림</b>(위 규칙, 실전 롱만), <b style="color:var(--text)">60선 돌파 눌림</b>(종가 EMA60 처음 돌파 + 다음 봉 시가도 방향 쪽 + EMA20이 EMA60 돌파 확인 + 추세강도 15/30 이상 + EMA20 근처 눌림 + 재개 확인), <b style="color:var(--text)">20선 돌파 눌림</b>(종가 EMA20 처음 돌파 + 다음 봉 시가도 방향 쪽 + EMA10이 EMA20 돌파 확인 + 추세강도 15/30 이상 + EMA10 근처 눌림 + 재개 확인)이 있습니다. 셋 다 같은 구조(12봉 안 눌림·18봉 안 재개·기준선 반대 마감 무효·손절 눌림 극값 바깥 0.5×ATR·손절폭 0.5~2.5×ATR·1R 절반+2R 나머지·최대 42봉·비용/펀딩 포함)이고 판정 기준도 같습니다 (거래 30건 이상 + 전체·전반·후반·비용 2배 모두 플러스). <b style="color:var(--warn)">60선·20선은 검증 통과 전에는 실전 카드에 나오지 않습니다.</b></li>
+</ul>
+<h2>8. 캔들 패턴 배지 — 패턴 겹침</h2>
+<p>추세·눌림·돌파·화살표 눌림 <b style="color:var(--text)">모든 종목 카드</b>에, 마지막 <b style="color:var(--text)">마감 4시간봉</b> 기준으로 카드 방향과 <b style="color:var(--text)">같은 방향 패턴</b>이 보이면 모양 아이콘과 함께 <b style="color:var(--text)">"패턴 겹침 · 패턴 이름"</b> 배지가 붙습니다. 반대 방향 패턴만 있으면 노란 <b style="color:var(--text)">"참고 경고 · 반대 패턴 (진입 금지 아님)"</b> 배지가 붙습니다 — 참고만 하라는 뜻이지 진입 금지가 아닙니다.</p>
+<p class="note"><b style="color:var(--text)">검증 기록</b> — 금색 추세 후보 기준 365일 백테스트에서 패턴 겹침 <b style="color:var(--text)">564건 기대값 +0.134R</b>, 패턴 없음 <b style="color:var(--text)">866건 +0.079R</b> (옛 방식 수치 — 재검증 필요)이었고 전반·후반·비용 2배 모두 플러스라 판정 기준을 통과했습니다 (옛 방식 검증 통과, 새 방식 재검증 필요). 그래서 오늘의 1등은 6체크 통과 수가 같으면 패턴 겹침 있는 쪽을 먼저 고릅니다. <b style="color:var(--text)">점수 자체는 바꾸지 않습니다</b> (금색 60–69점 구간 그대로). 검증은 금색 추세 후보 기준이며, 눌림목·돌파(구조전환)·화살표 눌림 카드의 패턴 배지는 같은 탐지를 붙인 <b style="color:var(--text)">참고 표시</b>입니다.</p>
 <p><b style="color:var(--text)">아이콘 범례</b> — 초록은 롱 패턴, 빨강은 숏 패턴입니다.</p>
 ${patternLegendHtml()}
-<h2>8. 색상 규칙</h2>
+<h2>9. 색상 규칙</h2>
 <ul>
 <li><span style="color:#111;background:var(--gold-strong);border-radius:4px;padding:1px 6px;font-weight:800">4시간봉</span> <b style="color:var(--text)">금색 테두리 = 마감 금색만</b> — 직전 4시간봉 마감 기준 60–69점·BTC 역행 아님·돌파 아님인 진입 후보입니다. <b style="color:var(--text)">마감봉 금색이 1순위</b>입니다.</li>
 <li><span style="color:#fff;background:var(--teal-strong);border-radius:4px;padding:1px 6px;font-weight:800">◆ 실시간</span> <b style="color:var(--text)">청록 테두리 = 실시간만</b> — 지금 가격으로 봉이 마감하면 60–69점이 되는 자리입니다. <b style="color:var(--text)">실시간은 지금 가격 기준이라 봉 마감 전에 사라질 수 있으니</b>, 마감봉 금색보다 뒤로 보고 마감 확인을 기다리는 쪽이 안전합니다.</li>
 <li><span style="color:#fff;background:linear-gradient(90deg,var(--gold-strong),var(--teal-strong));border-radius:4px;padding:1px 6px;font-weight:800">좋은 자리 아직 유효</span> <b style="color:var(--text)">금색+청록 이중 테두리 = 둘 다 유효</b> — 마감 금색과 실시간 후보가 같은 방향이고 과열·이탈 경고도 없어, 마감 때 좋았던 자리가 지금 가격에서도 아직 유효하다는 뜻입니다.</li>
 </ul>
-<p>${hl('var(--gold)','★ 금색 = 진입 후보 (60점대·역행 아님·돌파 아님)')} ${hl('var(--teal)','청록 = ◆ 실시간 자리')} ${hl('var(--gold)','눌림목 A등급 = 금색 배지')} ${hl('var(--accent)','B등급 = 보통 배지')} ${hl('var(--dim)','C등급 = 회색 배지')} ${hl('var(--gold)','구조전환 강함(체크 4점) = 금색 배지')} ${hl('#e07b00','주황 = 과확장 주의 (70점 이상)')} ${hl('var(--dim)','회색 = 관찰 (50점대)')} ${hl('var(--entry)','파랑 = 추천 진입가')} ${hl('var(--long)','초록 = 롱·익절')} ${hl('var(--short)','빨강 = 숏·손절')} ${hl('var(--warn)','노랑 = 주의·경고')} <span style="color:#fff;background:var(--short);border-radius:4px;padding:1px 6px;font-weight:700">⚠ BTC 역행 = 비트코인과 반대 방향 (빨간 배지·왼쪽 빨간 띠)</span></p>
+<p>${hl('var(--gold)','★ 금색 = 진입 후보 (60점대·역행 아님·돌파 아님)')} ${hl('var(--teal)','청록 = ◆ 실시간 자리')} ${hl('var(--gold)','눌림목 A등급 = 금색 배지')} ${hl('var(--accent)','B등급 = 보통 배지')} ${hl('var(--dim)','C등급 = 회색 배지')} ${hl('var(--gold)','구조전환 강함(체크 4점) = 금색 배지')} ${hl('var(--arrow)','분홍 = 화살표 눌림 롱만 실전 후보')} ${hl('#e07b00','주황 = 과확장 주의 (70점 이상)')} ${hl('var(--dim)','회색 = 관찰 (50점대)')} ${hl('var(--entry)','파랑 = 추천 진입가')} ${hl('var(--long)','초록 = 롱·익절')} ${hl('var(--short)','빨강 = 숏·손절')} ${hl('var(--warn)','노랑 = 주의·경고')} <span style="color:#fff;background:var(--short);border-radius:4px;padding:1px 6px;font-weight:700">⚠ BTC 역행 = 비트코인과 반대 방향 (빨간 배지·왼쪽 빨간 띠)</span></p>
 <p>색만이 아니라 텍스트 라벨도 함께 표시하니, 라벨을 기준으로 읽으시면 됩니다.</p>
-<h2>9. 포지션 수량 계산기 사용법</h2>
+<h2>10. 포지션 수량 계산기 사용법</h2>
 <p>${hl('var(--entry)','리스크%')}는 <b style="color:var(--text)">한 번 틀려 손절했을 때 계좌에서 잃는 비율</b>입니다. 리스크 1%면 어떤 종목이든 손절 시 계좌의 1%만 잃도록 수량이 정해집니다.</p>
 ${sizingSteps()}${sizingExample()}
 </div></details>`}
@@ -5144,6 +5366,55 @@ function structureListHtml(){
  const sorted=[...rows].sort((a,b)=>(a.signalBarsAgo-b.signalBarsAgo)||(b.turnover24h-a.turnover24h));
  return head+`<p class="xs dim" style="margin:8px 0"><b style="color:var(--gold)">체크 4점 강함 ${rows.length}종목</b> · 추세 이어짐 ${kindCount('continuation')} · 추세 바뀜 ${kindCount('reversal')} · 횡보 돌파 ${kindCount('sideways')} (최근 신호·거래대금순)</p><ul class="rows">${sorted.map((row,i)=>structureCard(row,i+1)).join('')}</ul>`}
 
+
+// --- 화살표 눌림 재진입 롱만 카드 (실전 후보, 2026-12-28 검증 통과) ---
+// 숏은 약해서(-0.024R) 실전 제외다. 서버가 롱만 보내지만, 복원된 옛
+// 데이터에 숏이 섞여 있어도 여기서 다시 걸러 절대 표시하지 않는다.
+function arrowPullbackRows(){return scan&&Array.isArray(scan.arrowPullbackRows)?scan.arrowPullbackRows.filter(r=>r.dir==='long'):[]}
+function arrowPullbackCard(row,rank){
+ if(!row||row.dir!=='long')return '';
+ const dir='long';const dirColor='var(--long)';
+ const pf=p=>(p-row.entry)/row.entry*100;
+ return `<li class="card" style="${againstStripe(dir)}padding:12px;border:2px solid var(--arrow);background:color-mix(in srgb,var(--arrow) 6%,var(--surface))">
+ <div class="card-first-line">
+ <span class="num small dim">${rank}</span><span style="font-size:16px;font-weight:700">${esc(row.base)}</span>
+ <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 16%,transparent)">롱 · 신호 확정</span>
+ <span class="num small">진입 <b style="color:var(--entry)">${fmtPrice(row.entry)}</b></span>
+ <span class="num small">손절 <b style="color:var(--short)">${fmtPrice(row.stop)}</b></span>
+ <span class="num small dim">손절폭 ${row.riskPct.toFixed(1)}%</span>
+ ${passModeBadge('arrow_pullback')}
+ ${trendStrengthBadge({trend:row.trend})}
+ <span class="num small" style="margin-left:auto;color:${colorOf(row.change24h)}">24h ${pct(row.change24h)}</span></div>
+ <div class="card-second-line">
+ <span class="badge" style="color:${dirColor};background:color-mix(in srgb,${dirColor} 12%,transparent)">롱 · 화살표 눌림 재진입</span>
+ ${verifiedLabel('arrow_pullback')}
+ <span class="badge" style="color:#fff;background:var(--arrow);font-size:12px;padding:3px 8px">신호 확정 · 마지막 마감봉</span>
+ <span class="badge" style="color:var(--arrow);background:color-mix(in srgb,var(--arrow) 14%,transparent);border:1px solid var(--arrow)">실전 후보 (롱만 · 숏 제외)</span>
+ ${patternBadgesHtml(row,dir)}
+ </div>
+ ${scan&&scan.btcRegime?`<div>${marketChip(dir,scan.btcRegime)}</div>`:'<p class="xs" style="margin:6px 0 0;color:var(--warn)">BTC 국면 확인 불가 — 다시 스캔하면 순행/역행이 표시됩니다</p>'}
+ <p class="small" style="margin:8px 0 0;line-height:1.55"><b>이유</b> — ${esc(row.reason)}</p>
+ <p class="num xs" style="margin:6px 0 0;color:var(--dim)">EMA20 ${fmtPrice(row.ema20)} · EMA200 ${fmtPrice(row.ema200)} · 화살표 확인 봉 추세강도 ${fmtScore(row.trend)}/30 · 눌림 터치 후 ${row.touchBarsAgo}봉 경과 · 손절폭 ${row.stopWidthAtr.toFixed(2)}×ATR (${row.riskPct.toFixed(1)}%)</p>
+ ${dailyFlowLine({row,dir})}${livePriceLine(row,dir)}
+ <div class="plan"><p class="xs" style="margin:0"><b>매매 계획 (화살표 눌림 · 롱만 실전 후보)</b> <span class="num dim">손익비 1:2 · 진입은 다음 봉 시가 기준, 아래 진입가는 재개 확인 봉 종가</span> <span class="dim">가격을 탭하면 복사</span></p>
+ <div class="plan-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
+ ${priceCell('진입가 (확인 봉 종가 기준)',row.entry,'다음 봉 시가와 다를 수 있음','var(--entry)',false)}
+ ${priceCell('손절가',row.stop,`${pct(pf(row.stop))} · 눌림 저점 -0.5×ATR`,'var(--short)',false)}
+ ${priceCell('익절 1R (절반)',row.tp1,`${pct(pf(row.tp1))} · 절반 익절`,'var(--long)',false)}
+ ${priceCell('익절 2R (나머지)',row.tp2,pct(pf(row.tp2)),'var(--long)',false)}</div>
+ ${miniChartDetails(row.chart,row.chart1d,row.price,row.entry,row.stop)}
+ ${sizingBox(row,row.entry,row.stop,row.tp2,'2R 익절 시 예상이익',false)}
+ <p class="xs dim">실전 후보입니다 (2026-12-28 검증: 365일 상위 30종목 전체 232건 +0.068R · 전반 +0.108R · 후반 +0.026R · 비용 2배 +0.031R, 롱 96건 +0.198R PF 1.47, 숏 136건 -0.024R로 약해 숏은 제외하고 롱만 표시합니다). 재개 확인 봉이 마지막 마감 4시간봉일 때만 뜨고, 다음 봉이 마감되면 사라집니다. 오늘의 1등 선정·점수·금색 기준에는 들어가지 않으니, 같은 종목을 다른 모드로 중복 진입하지 마세요. 과거 결과일 뿐 수익 보장은 아닙니다.</p></div>
+ <div style="display:flex;justify-content:flex-end;margin-top:8px">${bybitButton(row.symbol)}</div>
+ </li>`}
+function arrowPullbackListHtml(){
+ const head=`<p class="small dim" style="line-height:1.6;margin:8px 0 0">200선(EMA200)을 뚫은 직후 바로 따라 들어가지 않고, 20선(EMA20) 근처까지 눌렸다가 다시 위로 마감할 때만 보는 <b style="color:var(--text)">실전 후보 (롱만)</b>입니다 — 2026-12-28 검증(365일 상위 30종목): 전체 232건 +0.068R · 전반 +0.108R · 후반 +0.026R · 비용 2배 +0.031R로 판정 기준을 통과했고, <b style="color:var(--long)">롱 96건 +0.198R PF 1.47</b>, <b style="color:var(--short)">숏 136건 -0.024R로 약해 숏은 실전에서 제외</b>합니다. 종가가 EMA200을 위로 처음 넘어 마감 + 다음 봉 시가도 EMA200 위 + 3봉 안에 EMA20이 EMA200을 위로 돌파하고 추세강도 15/30 이상인 확인 봉 뒤, 12봉 안에 EMA20+0.5×ATR 이하 눌림 터치가 오고(그 사이 종가가 EMA200 아래로 마감하면 무효), 18봉 안에 종가&gt;EMA20 + 직전 봉 고가 돌파 + 양봉인 재개 확인 봉이 <b style="color:var(--text)">마지막 마감 4시간봉</b>일 때만 카드가 뜹니다 (오래된 신호는 숨김). 진입자리 좋은 종목 그룹에도 함께 표시되며, 점수·금색·오늘의 1등 선정은 바뀌지 않습니다. 같은 종목 중복 진입은 금지, 후보가 없으면 쉬세요.</p>`;
+ if(!scan)return head+`<p class="card small dim" style="padding:24px;text-align:center;margin-top:12px">아직 스캔 결과가 없습니다. "지금 스캔"을 누르면 화살표 눌림 롱 후보가 함께 계산됩니다.</p>`;
+ if(!Array.isArray(scan.arrowPullbackRows))return head+`<p class="card small dim" style="padding:24px;text-align:center;margin-top:12px">이전 버전 스캔 결과라 화살표 눌림 후보가 없습니다. 다시 스캔하면 롱 후보만 채워집니다.</p>`;
+ const rows=arrowPullbackRows();
+ if(rows.length===0)return head+`<p class="card small dim" style="padding:24px;text-align:center;margin-top:12px">지금 화살표 눌림 롱 후보가 없습니다 (재개 확인 봉이 마지막 마감 4시간봉인 롱만 표시, 숏은 제외). 무리해서 찾지 말고 다음 4시간봉 마감을 기다리세요.</p>`;
+ const sorted=[...rows].sort((a,b)=>b.turnover24h-a.turnover24h);
+ return head+`<p class="xs dim" style="margin:8px 0"><b style="color:var(--arrow)">화살표 눌림 롱 ${rows.length}종목</b> (거래대금순 · 숏 제외)</p><ul class="rows">${sorted.map((row,i)=>arrowPullbackCard(row,i+1)).join('')}</ul>`}
 
 // 카드 방향 정하기: 마감 금색 방향이 있으면 그 방향 카드를 유지하고
 // (반대 방향 실시간 후보는 작은 청록 배지로만 알림), 금색이 없고
@@ -5547,23 +5818,27 @@ function arrowResultHtml(result){const o=result.overall;const v=result.validatio
  <p class="small" style="color:var(--warn);line-height:1.6">⚠ 생존편향 경고: 지금 상장 중인 코인 중 거래대금 상위 종목만으로 돌린 결과라, 상장폐지된 종목이 빠져 있어 실제보다 좋게 나올 수 있습니다.</p>
  <p class="xs dim" style="margin-top:12px">대상 종목: ${result.symbols.map(esc).join(', ')}</p></div>`}
 
-// --- 화살표 눌림 재진입 백테스트 결과 (백테스트 전용) ---
-// 기존 화살표 자리(EMA200 돌파+EMA20 돌파+추세강도 15/30 이상) 확인 봉
-// 뒤, 바로 추격하지 않고 12봉 안에 EMA20 근처로 눌렸다가 18봉 안에
-// 재개 확인 봉이 나올 때만 신호로 본다. 판정 기준은 화살표 자리와 같은
-// 사전 고정: 거래 30건 이상 + 전체/전반/후반/비용 2배 모두 플러스.
+// --- 돌파 눌림(200/60/20선) 백테스트 결과 ---
+// 200선은 기존 화살표 눌림 재진입(EMA200 돌파+EMA20 돌파+추세강도
+// 15/30 이상, 실전은 롱만), 60선(EMA60+EMA20 확인)과 20선
+// (EMA20+EMA10 확인)은 같은 구조의 백테스트 전용이다 (검증 통과
+// 전에는 실전 카드에 넣지 않음). 확인 봉 뒤 바로 추격하지 않고
+// 12봉 안에 확인선 근처로 눌렸다가 18봉 안에 재개 확인 봉이 나올
+// 때만 신호로 본다. 판정 기준은 사전 고정: 거래 30건 이상 +
+// 전체/전반/후반/비용 2배 모두 플러스면 통과.
 function arrowPullbackCopyText(result){
  const o=result.overall,v=result.validation;const verdict=verdictOfArrow(result);
+ const{base,short}=arrowLineOf(result);
  const fee=result.feePctPerSide,slip=result.slippagePctPerSide;
  const costTxt=(fee===undefined||slip===undefined)?'비용 정보 없음':`수수료 편도 ${fee}% · 슬리피지 편도 ${slip}% (왕복 ${(fee+slip)*2}%)`;
  const row=(label,st)=>`${label} | ${st.trades}${st.trades<MIN_SAMPLE?' (표본 부족)':''} | ${st.winRate===null?'—':st.winRate.toFixed(1)+'%'} | ${fmtR(st.expectancyR)} | ${fmtPf(st.profitFactor)} | ${fmtR(st.totalR,1)} | ${st.maxDrawdownR.toFixed(1)}R | ${fmtR(st.avgWinR,2)} | ${fmtR(st.avgLossR,2)}`;
  const table=(title,rows)=>[`[${title}]`,'구분 | 거래 | 승률 | 기대값 | PF | 총R | MDD | 평균이익 | 평균손실',...rows.map(r=>row(r.label,r.stat))];
  const lines=[
-  '[바이비트 화살표 눌림 재진입 백테스트 결과]',
+  `[바이비트 ${arrowPullbackTitle(result)} 백테스트 결과]`,
   `설정 | 기간 최근 ${result.days}일 (${fmtDate(result.periodStart)} ~ ${fmtDate(result.periodEnd)}) | 상위 ${result.topN}종목 중 ${result.symbols.length}종목 | ${costTxt}`,
-  '규칙 | 기존 화살표 자리 확인 봉 j(종가 EMA200 처음 돌파 마감 + 다음 봉 시가도 EMA200 방향 쪽 + i~i+3봉 사이 EMA20이 EMA200 같은 방향 돌파하고 종가도 EMA200 방향 쪽 + 확인 봉 추세강도 15/30 이상) 뒤 바로 추격하지 않습니다. 롱: j 뒤 12봉 안에 저가가 EMA20+0.5×ATR 이하로 내려오는 눌림 터치가 있어야 하고, 그 사이 종가가 EMA200 아래로 마감하면 무효/소모. 터치 봉 다음 봉부터 j 뒤 18봉 안에 종가>EMA20 + 종가>직전 봉 고가 + 양봉인 재개 확인 봉 k가 나오면 신호. 숏 반대(고가 EMA20-0.5×ATR 이상 터치, 종가 EMA200 위 마감 무효, 종가<EMA20 + 종가<직전 봉 저가 + 음봉). 셋업 1회 소모, 4시간 마감봉만, EMA 최근 500봉 창·워밍업 510봉 이상, ATR14 기존 정의',
+  `규칙 | 확인 봉 j(종가 EMA${base} 처음 돌파 마감 + 다음 봉 시가도 EMA${base} 방향 쪽 + i~i+3봉 사이 EMA${short}이 EMA${base} 같은 방향 돌파하고 종가도 EMA${base} 방향 쪽 + 확인 봉 추세강도 15/30 이상) 뒤 바로 추격하지 않습니다. 롱: j 뒤 12봉 안에 저가가 EMA${short}+0.5×ATR 이하로 내려오는 눌림 터치가 있어야 하고, 그 사이 종가가 EMA${base} 아래로 마감하면 무효/소모. 터치 봉 다음 봉부터 j 뒤 18봉 안에 종가>EMA${short} + 종가>직전 봉 고가 + 양봉인 재개 확인 봉 k가 나오면 신호. 숏 반대(고가 EMA${short}-0.5×ATR 이상 터치, 종가 EMA${base} 위 마감 무효, 종가<EMA${short} + 종가<직전 봉 저가 + 음봉). 셋업 1회 소모, 4시간 마감봉만, EMA 최근 500봉 창·워밍업 510봉 이상, ATR14 기존 정의${base===200?' · 실전 카드는 롱만(숏 제외)':' · 백테스트 전용(검증 통과 전 실전 카드 없음)'}`,
   '진입·청산 | 재개 확인 봉 다음 봉 시가 진입, 손절은 눌림 구간(터치 봉~확인 봉) 극값 바깥 0.5×ATR, 계획 진입가(확인 봉 종가) 기준 손절폭 0.5~2.5×ATR 밖 제외, 익절 1R 절반 + 2R 나머지, 최대 42봉, 같은 봉 손절 우선, 종목당 동시 1포지션, 수수료·슬리피지·펀딩 반영',
-  `실행 | ${new Date(result.asOf).toLocaleString('ko-KR')} | 셋업 ${result.setupCount}개 · 화살표 확인 ${result.confirmedCount}개 · 추세강도 15/30 미만 제외 ${result.trendExcluded}개 · 눌림 터치 ${result.pullbackCount}개 · 재개 확인 ${result.resumeConfirmedCount}개 · EMA200 반대 마감 무효 ${result.invalidatedCount}개 · 눌림 없음 ${result.noPullbackCount}개 · 재개 확인 없음 ${result.noResumeCount}개 · 신호 ${result.signalCount}개 | 청산 목표 ${result.exitReasons.target} / 손절 ${result.exitReasons.stop} / 시간초과 ${result.exitReasons.timeout} | 1R 도달 ${result.tp1HitCount}건 (${result.tp1HitRate===null?'—':result.tp1HitRate.toFixed(1)+'%'}) | 손절폭 제외 ${result.skippedStopWidth} | 갭 진입 불가 ${result.skippedGap} | 미결 제외 ${result.unresolved}${result.failedSymbols>0?` | 데이터 조회 실패 ${result.failedSymbols}종목 제외`:''} | TradFi ${result.tradfiExcluded}종목 제외`,
+  `실행 | ${new Date(result.asOf).toLocaleString('ko-KR')} | 셋업 ${result.setupCount}개 · 화살표 확인 ${result.confirmedCount}개 · 추세강도 15/30 미만 제외 ${result.trendExcluded}개 · 눌림 터치 ${result.pullbackCount}개 · 재개 확인 ${result.resumeConfirmedCount}개 · EMA${base} 반대 마감 무효 ${result.invalidatedCount}개 · 눌림 없음 ${result.noPullbackCount}개 · 재개 확인 없음 ${result.noResumeCount}개 · 신호 ${result.signalCount}개 | 청산 목표 ${result.exitReasons.target} / 손절 ${result.exitReasons.stop} / 시간초과 ${result.exitReasons.timeout} | 1R 도달 ${result.tp1HitCount}건 (${result.tp1HitRate===null?'—':result.tp1HitRate.toFixed(1)+'%'}) | 손절폭 제외 ${result.skippedStopWidth} | 갭 진입 불가 ${result.skippedGap} | 미결 제외 ${result.unresolved}${result.failedSymbols>0?` | 데이터 조회 실패 ${result.failedSymbols}종목 제외`:''} | TradFi ${result.tradfiExcluded}종목 제외`,
   '',
   '[판정 체크리스트 (기준 사전 고정)]',
   ...verdict.checks.map(c=>`${c.pass?'✓':'✗'} ${c.label} | ${c.detail}`),
@@ -5586,12 +5861,13 @@ function arrowPullbackCopyText(result){
  return lines.join('\n')}
 
 function arrowPullbackResultHtml(result){const o=result.overall;const v=result.validation;
+ const{base,short}=arrowLineOf(result);
  const mini=(l,val,c)=>`<div style="background:var(--surface2);border-radius:12px;padding:10px 8px"><div style="font-size:16px;font-weight:700;${c?'color:'+c:''}">${val}</div><div class="xs dim">${l}</div></div>`;
  const verdict=verdictOfArrow(result);
  return `<div style="margin-top:16px">
  <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn-outline" onclick="copyText(backtestCopyText(bt.result),this)"><span class="lab">결과 글자 복사</span></button></div>
  <p class="small" style="background:var(--surface2);border-radius:8px;padding:12px;font-weight:600;line-height:1.6;color:${verdict.color}">${verdict.text}</p>
- <p class="small dim" style="line-height:1.6">쉬운 규칙: 200선(EMA200)을 뚫은 직후 바로 따라 들어가지 않고, 20선(EMA20) 근처까지 눌렸다가 다시 방향으로 마감할 때만 신호로 봅니다. 화살표 자리 확인 봉 뒤 12봉 안에 눌림 터치가 오고, 18봉 안에 재개 확인 봉(롱: 종가&gt;EMA20 + 직전 봉 고가 돌파 + 양봉, 숏 반대)이 나와야 해요. 그 사이 종가가 200선 반대편으로 마감하면 셋업은 무효입니다.</p>
+ <p class="small dim" style="line-height:1.6">쉬운 규칙: ${base}선(EMA${base})을 뚫은 직후 바로 따라 들어가지 않고, ${short}선(EMA${short}) 근처까지 눌렸다가 다시 방향으로 마감할 때만 신호로 봅니다. 확인 봉(종가 EMA${base} 처음 돌파 + 다음 봉 시가도 방향 쪽 + 3봉 안에 EMA${short}이 EMA${base} 돌파 + 추세강도 15/30 이상) 뒤 12봉 안에 눌림 터치가 오고, 18봉 안에 재개 확인 봉(롱: 종가&gt;EMA${short} + 직전 봉 고가 돌파 + 양봉, 숏 반대)이 나와야 해요. 그 사이 종가가 ${base}선 반대편으로 마감하면 셋업은 무효입니다.${base===200?' 실전 카드는 검증 결과 롱만 표시합니다 (숏 제외).':' <b style="color:var(--warn)">백테스트 전용입니다 — 판정 기준을 통과하기 전에는 실전 카드에 나오지 않습니다.</b>'}</p>
  <div style="margin-top:12px"><h3 class="small" style="margin:0">판정 체크리스트 (기준은 결과를 보기 전에 고정)</h3>
  <table class="stat num"><tr><th>기준</th><th>결과</th><th>숫자</th></tr>
  ${verdict.checks.map(c=>`<tr><td style="font-weight:600">${esc(c.label)}</td><td style="font-weight:700;color:${c.pass?'var(--long)':'var(--short)'}">${c.pass?'✓ 통과':'✗ 미달'}</td><td>${esc(c.detail)}</td></tr>`).join('')}</table>
@@ -5602,7 +5878,7 @@ function arrowPullbackResultHtml(result){const o=result.overall;const v=result.v
  ${mini('PF',fmtPf(o.profitFactor))}${mini('평균이익',fmtR(o.avgWinR,2),rColor(o.avgWinR))}
  ${mini('평균손실',fmtR(o.avgLossR,2),rColor(o.avgLossR))}${mini('최대낙폭',o.maxDrawdownR.toFixed(1)+'R','var(--short)')}
  </div>
- <p class="num xs dim">셋업 ${result.setupCount}개 · 화살표 확인 ${result.confirmedCount}개 · 추세강도 15/30 미만 제외 ${result.trendExcluded}개 · 눌림 터치 ${result.pullbackCount}개 · 재개 확인 ${result.resumeConfirmedCount}개 · EMA200 반대 마감 무효 ${result.invalidatedCount}개 · 눌림 없음 ${result.noPullbackCount}개 · 재개 확인 없음 ${result.noResumeCount}개 · 신호 ${result.signalCount}개 · 청산 사유 목표 ${result.exitReasons.target} / 손절 ${result.exitReasons.stop} / 시간초과 ${result.exitReasons.timeout} · 1R 도달 ${result.tp1HitCount}건 (${result.tp1HitRate===null?'—':result.tp1HitRate.toFixed(1)+'%'}) · 손절폭 범위 밖 제외 ${result.skippedStopWidth} · 갭으로 진입 불가 ${result.skippedGap} · 미결 제외 ${result.unresolved}${result.failedSymbols>0?` · 데이터 조회 실패 ${result.failedSymbols}종목 제외`:''} · TradFi ${result.tradfiExcluded}종목 제외한 코인만 대상</p>
+ <p class="num xs dim">셋업 ${result.setupCount}개 · 화살표 확인 ${result.confirmedCount}개 · 추세강도 15/30 미만 제외 ${result.trendExcluded}개 · 눌림 터치 ${result.pullbackCount}개 · 재개 확인 ${result.resumeConfirmedCount}개 · EMA${base} 반대 마감 무효 ${result.invalidatedCount}개 · 눌림 없음 ${result.noPullbackCount}개 · 재개 확인 없음 ${result.noResumeCount}개 · 신호 ${result.signalCount}개 · 청산 사유 목표 ${result.exitReasons.target} / 손절 ${result.exitReasons.stop} / 시간초과 ${result.exitReasons.timeout} · 1R 도달 ${result.tp1HitCount}건 (${result.tp1HitRate===null?'—':result.tp1HitRate.toFixed(1)+'%'}) · 손절폭 범위 밖 제외 ${result.skippedStopWidth} · 갭으로 진입 불가 ${result.skippedGap} · 미결 제외 ${result.unresolved}${result.failedSymbols>0?` · 데이터 조회 실패 ${result.failedSymbols}종목 제외`:''} · TradFi ${result.tradfiExcluded}종목 제외한 코인만 대상</p>
  ${equityHtml(result)}
  ${statTable('전체 / 전반 / 후반 / 비용 2배',[
   {label:'전체',stat:o},
@@ -5612,7 +5888,7 @@ function arrowPullbackResultHtml(result){const o=result.overall;const v=result.v
  ${statTable('롱 / 숏 분해',[{label:'롱',stat:result.long},{label:'숏',stat:result.short}],true)}
  <p class="xs dim">롱·숏 각각 거래 30건 미만이면 표본 부족이라 방향별 판단은 보류하세요.</p>
  ${statTable('추세강도 구간 분해 (참고용)',result.byTrend,true)}
- <p class="xs dim">추세강도 구간(15~17.9 · 18~23.9 · 24+/30)은 화살표 확인 봉 기준 참고용 분해입니다. 구간 성적이 좋아 보여도 그 구간만 골라 쓰는 건 새 가설이라 따로 검증해야 합니다. 거래 30건 미만 구간은 표본 부족입니다.</p>
+ <p class="xs dim">추세강도 구간(15~17.9 · 18~23.9 · 24+/30)은 확인 봉 기준 참고용 분해입니다. 구간 성적이 좋아 보여도 그 구간만 골라 쓰는 건 새 가설이라 따로 검증해야 합니다. 거래 30건 미만 구간은 표본 부족입니다.</p>
  <p class="small" style="color:var(--warn);line-height:1.6">⚠ 생존편향 경고: 지금 상장 중인 코인 중 거래대금 상위 종목만으로 돌린 결과라, 상장폐지된 종목이 빠져 있어 실제보다 좋게 나올 수 있습니다.</p>
  <p class="xs dim" style="margin-top:12px">대상 종목: ${result.symbols.map(esc).join(', ')}</p></div>`}
 
@@ -5627,7 +5903,7 @@ function sixCheckHtml(result){if(!result.bySixCheck)return'';
 // 백테스트 결과 글자 복사: 채팅에 붙여넣어 그대로 읽을 수 있는 표 형식 텍스트.
 // 화면 표와 같은 숫자를 쓴다 (계산은 하지 않고 result 값만 옮긴다).
 function backtestCopyText(result){
- if(result.mode==='arrowPullback')return arrowPullbackCopyText(result);
+ if(result.mode&&result.mode.startsWith('arrowPullback'))return arrowPullbackCopyText(result);
  if(result.mode==='arrow')return arrowCopyText(result);
  if(result.mode==='pullback')return pullbackCopyText(result);
  if(result.mode==='structure')return structureCopyText(result);
@@ -5674,7 +5950,7 @@ function backtestCopyText(result){
  ];
  return lines.join('\n')}
 
-function backtestResultHtml(result){if(result.mode==='arrowPullback')return arrowPullbackResultHtml(result);if(result.mode==='arrow')return arrowResultHtml(result);if(result.mode==='pullback')return pullbackResultHtml(result);if(result.mode==='structure')return structureResultHtml(result);const o=result.overall;
+function backtestResultHtml(result){if(result.mode&&result.mode.startsWith('arrowPullback'))return arrowPullbackResultHtml(result);if(result.mode==='arrow')return arrowResultHtml(result);if(result.mode==='pullback')return pullbackResultHtml(result);if(result.mode==='structure')return structureResultHtml(result);const o=result.overall;
  const mini=(l,v,c)=>`<div style="background:var(--surface2);border-radius:12px;padding:10px 8px"><div style="font-size:16px;font-weight:700;${c?'color:'+c:''}">${v}</div><div class="xs dim">${l}</div></div>`;
  let btcHtml='';
  if(!result.byBtcRegime){btcHtml=`<div style="margin-top:16px"><h3 class="small" style="margin:0">BTC 시장 국면별 (신호 시점 기준)</h3><p class="small" style="color:var(--warn)">BTC 과거 데이터를 가져오지 못해 국면 분해를 계산하지 못했습니다. 다시 실행해 보세요.</p></div>`}
@@ -5700,17 +5976,24 @@ function backtestResultHtml(result){if(result.mode==='arrowPullback')return arro
  ${btcHtml}${sixCheckHtml(result)}${validationHtml(result)}
  <p class="xs dim" style="margin-top:12px">대상 종목: ${result.symbols.map(esc).join(', ')}</p></div>`}
 
+function arrowPullbackDescHtml(base,short){
+ const liveNote=base===200?'백테스트는 롱·숏 모두 계산하지만, 검증 결과(롱 96건 +0.198R, 숏 136건 -0.024R) 실전 카드는 <b style="color:var(--text)">롱만</b> 표시합니다 (숏 제외). 점수·금색·오늘의 1등 선정은 바뀌지 않습니다.'
+  :'<b style="color:var(--warn)">백테스트 전용입니다 — 판정 기준을 통과하기 전에는 실전 카드·가상 기록에 넣지 않습니다.</b> 실전 스캔·점수·오늘의 1등·가상 기록은 바뀌지 않습니다.';
+ return `<p class="small dim" style="line-height:1.6"><b style="color:var(--accent)">${base}선 돌파 눌림${base===200?' (화살표 눌림 재진입)':''}</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 돌파 직후 바로 추격하지 않고, 눌렸다가 다시 방향으로 마감할 때만 들어갑니다. 먼저 확인 봉(j: 종가가 EMA${base}을 처음 넘어 마감 + 다음 봉 시가도 EMA${base} 방향 쪽 + i~i+3봉 사이 EMA${short}이 EMA${base}을 같은 방향 돌파하고 종가도 EMA${base} 방향 쪽 + 추세강도 <b style="color:var(--text)">15/30 이상</b>)이 있어야 합니다. 롱은 j 뒤 <b style="color:var(--text)">12봉 안에</b> 저가가 EMA${short}+0.5×ATR 이하로 내려오는 눌림 터치가 오고, 그 사이 종가가 EMA${base} 아래로 마감하면 무효이며, 터치 봉 다음 봉부터 j 뒤 <b style="color:var(--text)">18봉 안에</b> 종가&gt;EMA${short} + 종가&gt;직전 봉 고가 + 양봉인 재개 확인 봉이 나오면 신호입니다 (숏 반대: 고가 EMA${short}-0.5×ATR 이상 터치, 종가 EMA${base} 위 마감 무효, 종가&lt;EMA${short} + 종가&lt;직전 봉 저가 + 음봉, 셋업 1회 소모). 진입은 재개 확인 봉 다음 봉 시가, 손절은 눌림 구간(터치 봉~확인 봉) 극값 바깥 0.5×ATR, 계획 진입가(확인 봉 종가) 기준 손절폭 0.5~2.5×ATR 밖은 제외하고 제외 수를 표시합니다. 익절 1R 절반 + 2R 나머지, 최대 42봉, 같은 봉 손절 우선, 종목당 동시 1포지션, 수수료·슬리피지·펀딩 반영. EMA는 최근 500봉 창·워밍업 510봉 이상, ATR14 기존 정의입니다. <b style="color:var(--text)">판정 기준(사전 고정): 거래 30건 이상 + 전체·전반·후반·비용 2배 기대값 모두 플러스면 통과, 아니면 실전 후보 아님</b> (롱/숏·추세강도 구간 분해는 참고용, 30건 미만 표본 부족). 기본값은 365일·상위 30종목·수수료 편도 0.055%·슬리피지 편도 0.02%입니다. ${liveNote}</p>`}
+
 function backtestHtml(){const sel=(label,val,opts,onch)=>`<label class="small dim" style="display:flex;flex-direction:column;gap:4px">${label}<select onchange="${onch}" style="background:var(--surface2)">${opts.map(o=>`<option value="${o[0]}" ${String(val)===String(o[0])?'selected':''}>${o[1]}</option>`).join('')}</select></label>`;
  return `<section id="backtest" class="card" style="margin-top:32px;padding:16px;scroll-margin-top:16px">
  <h2 style="font-size:16px;margin:0">백테스트 — 규칙이 실제 기대값과 연결되는지 검증</h2>
- ${bt.mode==='arrowPullback'?`<p class="small dim" style="line-height:1.6"><b style="color:var(--accent)">화살표 눌림 재진입</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 돌파 직후 바로 추격하지 않고, 눌렸다가 다시 방향으로 마감할 때만 들어갑니다. 먼저 기존 화살표 자리 확인 봉(j: 종가가 EMA200을 처음 넘어 마감 + 다음 봉 시가도 EMA200 방향 쪽 + i~i+3봉 사이 EMA20이 EMA200을 같은 방향 돌파하고 종가도 EMA200 방향 쪽 + 추세강도 <b style="color:var(--text)">15/30 이상</b>)이 있어야 합니다. 롱은 j 뒤 <b style="color:var(--text)">12봉 안에</b> 저가가 EMA20+0.5×ATR 이하로 내려오는 눌림 터치가 오고, 그 사이 종가가 EMA200 아래로 마감하면 무효이며, 터치 봉 다음 봉부터 j 뒤 <b style="color:var(--text)">18봉 안에</b> 종가&gt;EMA20 + 종가&gt;직전 봉 고가 + 양봉인 재개 확인 봉이 나오면 신호입니다 (숏 반대, 셋업 1회 소모). 진입은 재개 확인 봉 다음 봉 시가, 손절은 눌림 구간(터치 봉~확인 봉) 극값 바깥 0.5×ATR, 계획 진입가(확인 봉 종가) 기준 손절폭 0.5~2.5×ATR 밖은 제외하고 제외 수를 표시합니다. 익절 1R 절반 + 2R 나머지, 최대 42봉, 같은 봉 손절 우선, 종목당 동시 1포지션, 수수료·슬리피지·펀딩 반영. <b style="color:var(--text)">판정 기준(사전 고정): 거래 30건 이상 + 전체·전반·후반·비용 2배 기대값 모두 플러스면 통과, 아니면 실전 후보 아님</b> (롱/숏·추세강도 구간 분해는 참고용, 30건 미만 표본 부족). 기본값은 365일·상위 30종목·수수료 편도 0.055%·슬리피지 편도 0.02%입니다. 백테스트 전용이라 실전 스캔·점수·오늘의 1등·가상 기록은 바뀌지 않습니다.</p>`
- :bt.mode==='arrow'?`<p class="small dim" style="line-height:1.6"><b style="color:var(--accent)">화살표 자리 (EMA200 돌파)</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다. 롱은 종가가 EMA200을 위로 처음 넘어 마감한 봉(i), 다음 봉 시가도 EMA200 위, i~i+3봉 사이 EMA20이 EMA200을 위로 돌파하고 종가도 EMA200 위인 확인 봉(j — i봉에서 이미 EMA20&gt;EMA200이면 j=i), 확인 봉 추세강도 <b style="color:var(--text)">15/30 이상</b>일 때만 신호입니다 (숏 반대, 셋업 1회 소모, 캔들 돌파만으로는 신호 없음). 진입은 다음 봉 시가, 손절은 롱 EMA200[j]−0.5×ATR·숏 EMA200[j]+0.5×ATR, 계획 진입가(j 종가) 기준 손절폭 0.5~2.5×ATR 밖은 제외하고 제외 수를 표시합니다. 익절 1R 절반 + 2R 나머지, 최대 42봉, 같은 봉 손절 우선, 종목당 동시 1포지션, 수수료·슬리피지·펀딩 반영. <b style="color:var(--text)">판정 기준(사전 고정): 거래 30건 이상 + 전체·전반·후반·비용 2배 기대값 모두 플러스면 통과, 아니면 실전 후보 아님</b> (롱/숏·추세강도 구간 분해는 참고용, 30건 미만 표본 부족). 기본값은 365일·상위 30종목·수수료 편도 0.055%·슬리피지 편도 0.02%입니다. 백테스트 전용이라 실전 스캔·점수·오늘의 1등·가상 기록은 바뀌지 않습니다.</p>`
+ ${bt.mode==='arrowPullback'?arrowPullbackDescHtml(200,20)
+ :bt.mode==='arrowPullback60'?arrowPullbackDescHtml(60,20)
+ :bt.mode==='arrowPullback20'?arrowPullbackDescHtml(20,10)
+ :bt.mode==='arrow'?`<p class="small dim" style="line-height:1.6"><b style="color:var(--accent)">화살표 자리 (200선 돌파)</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 캔들만 뚫으면 다시 내려오기 쉬워서, 20선이 200선까지 뚫고 추세강도가 있을 때만 신호로 봅니다. 롱은 종가가 EMA200을 위로 처음 넘어 마감한 봉(i), 다음 봉 시가도 EMA200 위, i~i+3봉 사이 EMA20이 EMA200을 위로 돌파하고 종가도 EMA200 위인 확인 봉(j — i봉에서 이미 EMA20&gt;EMA200이면 j=i), 확인 봉 추세강도 <b style="color:var(--text)">15/30 이상</b>일 때만 신호입니다 (숏 반대, 셋업 1회 소모, 캔들 돌파만으로는 신호 없음). 진입은 다음 봉 시가, 손절은 롱 EMA200[j]−0.5×ATR·숏 EMA200[j]+0.5×ATR, 계획 진입가(j 종가) 기준 손절폭 0.5~2.5×ATR 밖은 제외하고 제외 수를 표시합니다. 익절 1R 절반 + 2R 나머지, 최대 42봉, 같은 봉 손절 우선, 종목당 동시 1포지션, 수수료·슬리피지·펀딩 반영. <b style="color:var(--text)">판정 기준(사전 고정): 거래 30건 이상 + 전체·전반·후반·비용 2배 기대값 모두 플러스면 통과, 아니면 실전 후보 아님</b> (롱/숏·추세강도 구간 분해는 참고용, 30건 미만 표본 부족). 기본값은 365일·상위 30종목·수수료 편도 0.055%·슬리피지 편도 0.02%입니다. 백테스트 전용이라 실전 스캔·점수·오늘의 1등·가상 기록은 바뀌지 않습니다.</p>`
  :bt.mode==='structure'?`<p class="small dim" style="line-height:1.6"><b style="color:var(--entry)">구조전환 (스윙 돌파, 운용 3순위, 체크 4점 전용)</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 일봉 큰 흐름(EMA50/200 배열 + 스윙 고점·저점 방향, 엇갈리면 횡보)을 보고, 4h 종가가 최근 스윙 고점·저점(앞뒤 2봉 꼭짓점)을 처음 넘어 마감하면 신호, 추세 이어짐/바뀜/횡보 돌파로 구분합니다. 객관 체크 4항목을 전부 통과한 <b style="color:var(--text)">체크 4점 신호만</b> 수집해 시뮬레이션합니다 (3점 이하 제외, 종목당 1포지션 점유도 체크 4점 신호만으로 계산, 신호 수도 체크 4점 기준). 진입은 다음 봉 시가, 손절은 돌파 직전 스윙 바깥 여유폭 max(진입가 0.2%, 0.3×ATR)(손절폭 0.5~3×ATR 밖 제외), 익절 2R·최대 42봉·동시 도달 시 손절 우선입니다. <b style="color:var(--text)">돌파 종류별 비교</b>, 기간 분할(전반/후반), 비용 2배 스트레스, BTC 국면 분해까지 함께 계산합니다. 판정 기준: 체크 4점 기대값 전반·후반 모두 플러스 + 비용 2배 플러스면 실전 후보, 아니면 삭제 검토 (30건 미만 표본 부족).</p>`
  :bt.mode==='pullback'?`<p class="small dim" style="line-height:1.6"><b style="color:var(--accent)">눌림목 재진입 (실전 후보 — 옛 방식 검증 통과, 새 방식 재검증 필요)</b> 규칙을 과거 4h 마감봉에 그대로 적용합니다. 검증 기록: 365일 백테스트 1,621거래 · 기대값 +0.056R · PF 1.09 · 전반 +0.015R · 후반 +0.090R · 비용 2배 +0.014R (옛 방식 수치 — 재검증 필요). EMA20/50 정렬 + 최근 30봉 고점/저점 후 EMA20 ±0.5×ATR 터치 + 터치/다음 봉 종가 확인이면 신호, 진입은 다음 봉 시가, 손절은 눌림 극값 ∓0.5×ATR(손절폭 0.5~3×ATR 밖 제외), 익절 2R·최대 42봉·동시 도달 시 손절 우선입니다. <b style="color:var(--text)">일봉 필터 켠/끈 비교</b>, 기간 분할(전반/후반), 비용 2배 스트레스, BTC 국면 분해, <b style="color:var(--text)">눌림목 등급별(A/B/C) 분해</b>까지 함께 계산합니다. 판정 기준: 필터 켠 기대값 전반·후반 모두 플러스 + 비용 2배 플러스면 실전 후보, 아니면 관찰/종료 (30건 미만 표본 부족). 등급별 성적은 이 분해로 확인합니다.</p>`
  :`<p class="small dim" style="line-height:1.6">현재 스캐너 점수 로직(추세 30 · 상대강도 20 · 트리거 25 · VWAP 10 − 과열 감점)을 과거 4h 마감봉에 그대로 적용합니다. 신호는 봉 마감 확정, 진입은 다음 봉 시가, 무효화와 2R 목표 중 먼저 닿은 쪽으로 청산하며 같은 봉에서 둘 다 닿으면 손절 우선입니다. 최대 보유 7일.
  실행 한 번으로 <b style="color:var(--text)">기간 분할(전반/후반)</b>, <b style="color:var(--text)">비용 2배 스트레스</b>, 신호 시점 <b style="color:var(--text)">BTC 시장 국면별(순행/역행/횡보) 분해</b>, 그리고 금색 구간 안에서 <b style="color:var(--text)">오늘의 1등 6체크 전부 통과/미통과 분해</b>(전반/후반 기대값 포함)까지 함께 계산합니다.</p>`}
  <div style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end;margin-top:12px">
- ${sel('모드',bt.mode,[['trend','추세'],['pullback','눌림목 (실전 후보)'],['structure','구조전환 (체크 4점 전용)'],['arrow','화살표 자리 (EMA200 돌파)'],['arrowPullback','화살표 눌림 재진입']],'setBtMode(this.value)')}
+ ${sel('모드',bt.mode,[['trend','추세'],['pullback','눌림목 (실전 후보)'],['structure','구조전환 (체크 4점 전용)'],['arrow','화살표 자리 (200선 돌파)'],['arrowPullback','200선 돌파 눌림'],['arrowPullback60','60선 돌파 눌림 (백테스트 전용)'],['arrowPullback20','20선 돌파 눌림 (백테스트 전용)']],'setBtMode(this.value)')}
  ${sel('기간',bt.days,[[90,'최근 90일'],[180,'최근 180일'],[365,'최근 365일']],'bt.days=Number(this.value)')}
  ${sel('종목 수 (거래대금 상위 코인)',bt.topN,[[10,'상위 10종목'],[20,'상위 20종목'],[30,'상위 30종목']],'bt.topN=Number(this.value)')}
  ${bt.mode!=='trend'?'':sel('진입 최소 점수',bt.minScore,[[40,'40점'],[50,'50점'],[60,'60점']],'bt.minScore=Number(this.value)')}
@@ -5718,7 +6001,7 @@ function backtestHtml(){const sel=(label,val,opts,onch)=>`<label class="small di
  <label class="small dim" style="display:flex;flex-direction:column;gap:4px">슬리피지 (편도 %)<input class="num" type="number" min="0" max="1" step="0.01" value="${bt.slip}" style="width:80px;background:var(--surface2)" onchange="bt.slip=Math.min(1,Math.max(0,Number(this.value)||0))"></label>
  <button class="btn" ${bt.running?'disabled':''} onclick="runBacktest()">${bt.running?'실행 중…':'백테스트 실행'}</button>
  </div>
- <p class="small dim">${bt.running?(bt.progress||'실행 중…'):bt.result?`${bt.result.mode==='pullback'?'눌림목 모드 (실전 후보)':bt.result.mode==='structure'?'구조전환 모드 (체크 4점 전용)':bt.result.mode==='arrowPullback'?'화살표 눌림 재진입 모드':bt.result.mode==='arrow'?'화살표 자리 모드 (EMA200 돌파)':'추세 모드'} · 최근 ${bt.result.days}일 · 코인 상위 ${bt.result.topN}종목 중 ${bt.result.symbols.length}종목 · ${new Date(bt.result.asOf).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} 실행 · 이 PC에서 바이비트 과거 데이터 직접 조회`:'실행하면 이 PC에서 바이비트 과거 캔들·펀딩·OI를 직접 조회해 계산합니다. 기간·종목 수에 따라 30초~2분 걸릴 수 있습니다.'}</p>
+ <p class="small dim">${bt.running?(bt.progress||'실행 중…'):bt.result?`${bt.result.mode==='pullback'?'눌림목 모드 (실전 후보)':bt.result.mode==='structure'?'구조전환 모드 (체크 4점 전용)':bt.result.mode&&bt.result.mode.startsWith('arrowPullback')?arrowPullbackTitle(bt.result)+' 모드':bt.result.mode==='arrow'?'화살표 자리 모드 (200선 돌파)':'추세 모드'} · 최근 ${bt.result.days}일 · 코인 상위 ${bt.result.topN}종목 중 ${bt.result.symbols.length}종목 · ${new Date(bt.result.asOf).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} 실행 · 이 PC에서 바이비트 과거 데이터 직접 조회`:'실행하면 이 PC에서 바이비트 과거 캔들·펀딩·OI를 직접 조회해 계산합니다. 기간·종목 수에 따라 30초~2분 걸릴 수 있습니다.'}</p>
  ${bt.error?`<div style="background:var(--surface2);border-radius:12px;padding:12px"><p class="small" style="color:var(--short);font-weight:600;margin:0">백테스트 실패</p><p class="small">${esc(bt.error.message)}</p><p class="num xs dim">${esc(bt.error.detail||'')}</p></div>`:''}
  ${bt.result?backtestResultHtml(bt.result):''}
  <div class="xs dim" style="margin-top:16px;line-height:1.6">
@@ -5847,14 +6130,14 @@ function paperHtml(){
  <button class="btn-outline" ${paperExchangeBusy?'disabled':''} onclick="document.getElementById('paper-import-file').click()">기록 가져오기</button>
  <input id="paper-import-file" type="file" accept=".json,application/json" style="display:none" onchange="importPaper(this)">
  <button class="btn-outline" style="border-color:var(--short);color:var(--short)" onclick="resetPaper()">기록 초기화</button></span></div>
- <p class="small dim" style="line-height:1.6">스캔할 때마다 <b style="color:var(--text)">추세 50점 이상</b> 후보와 <b style="color:var(--text)">눌림목 신호 확정 + 일봉 필터 통과</b> 후보(실전 후보, 대기 중 제외)와 <b style="color:var(--text)">구조전환 체크 4점</b> 후보를 카드 계획 그대로 가상 진입해 새로 기록하고, 새 눌림목 기록에는 등급(A/B/C), 구조전환 기록에는 종류(이어짐/바뀜/횡보)와 객관 체크점수도 함께 저장합니다 (구조전환은 체크 4점만 새로 기록, 기존 기록은 보존, 실전 진입 여부 무관, 추세는 종목당 최고점 방향 하나만, 열린 기존 기록과 같은 종목·방향이면 중복 없음, 구조전환은 같은 신호 봉 재기록 없음). 이후 4h 봉으로 손절 −1R / 1R 절반 익절 + 2R 나머지 익절(새 기록) / 7일 시간청산을 판정하고 (필드 없는 옛 기록은 전량 2R 방식으로 구분해 집계) 수수료·슬리피지(편도 0.075%)를 반영합니다. <b style="color:var(--text)">기존 박스/EMA200/스테이지6 기록은 지우지 않고</b> 아래에서 기존 기록으로 구분 표시하며 원래 규칙으로 계속 판정합니다. 기록은 이 폴더의 <span class="num">paper_trades.json</span>에 저장돼 프로그램을 껐다 켜도 남고, 꺼져 있던 기간도 봉 데이터로 소급 판정됩니다. <b style="color:var(--text)">폰 Space와 기록 맞추기</b> — 한쪽 성적표에서 "기록 내보내기"로 받은 <span class="num">paper_trades.json</span> 파일을 다른 쪽 "기록 가져오기"로 고르면 두 기록이 합쳐집니다 (같은 기록은 중복 제거, 이미 종료된 기록은 덮어쓰지 않음, 열린 기록은 종료 결과만 반영).</p>
+ <p class="small dim" style="line-height:1.6">스캔할 때마다 <b style="color:var(--text)">추세 50점 이상</b> 후보와 <b style="color:var(--text)">눌림목 신호 확정 + 일봉 필터 통과</b> 후보(실전 후보, 대기 중 제외)와 <b style="color:var(--text)">구조전환 체크 4점</b> 후보와 <b style="color:var(--text)">화살표 눌림 롱만</b> 후보(숏 제외, 마지막 마감봉 신호만)를 카드 계획 그대로 가상 진입해 새로 기록하고, 새 눌림목 기록에는 등급(A/B/C), 구조전환 기록에는 종류(이어짐/바뀜/횡보)와 객관 체크점수도 함께 저장합니다 (구조전환은 체크 4점만 새로 기록, 기존 기록은 보존, 실전 진입 여부 무관, 추세는 종목당 최고점 방향 하나만, 열린 기존 기록과 같은 종목·방향이면 중복 없음, 구조전환·화살표 눌림은 같은 신호 봉 재기록 없음). 이후 4h 봉으로 손절 −1R / 1R 절반 익절 + 2R 나머지 익절(새 기록) / 7일 시간청산을 판정하고 (필드 없는 옛 기록은 전량 2R 방식으로 구분해 집계) 수수료·슬리피지(편도 0.075%)를 반영합니다. <b style="color:var(--text)">기존 박스/EMA200/스테이지6 기록은 지우지 않고</b> 아래에서 기존 기록으로 구분 표시하며 원래 규칙으로 계속 판정합니다. 기록은 이 폴더의 <span class="num">paper_trades.json</span>에 저장돼 프로그램을 껐다 켜도 남고, 꺼져 있던 기간도 봉 데이터로 소급 판정됩니다. <b style="color:var(--text)">폰 Space와 기록 맞추기</b> — 한쪽 성적표에서 "기록 내보내기"로 받은 <span class="num">paper_trades.json</span> 파일을 다른 쪽 "기록 가져오기"로 고르면 두 기록이 합쳐집니다 (같은 기록은 중복 제거, 이미 종료된 기록은 덮어쓰지 않음, 열린 기록은 종료 결과만 반영).</p>
  ${paperAddedMsg?`<p class="small" style="color:var(--accent);font-weight:600">${esc(paperAddedMsg)}</p>`:''}
  ${paperExchangeMsg?`<p class="small" style="color:var(--accent);font-weight:600">${esc(paperExchangeMsg)}</p>`:''}`;
  if(paperError)return head+`<p class="small" style="color:var(--short);font-weight:600">성적표 오류: ${esc(paperError.message)}</p><p class="num xs dim">${esc(paperError.detail||'')}</p></section>`;
  if(!paper)return head+`<p class="small dim">${paperLoading?'가상 포지션을 판정하고 있어요…':'성적표를 불러오는 중입니다.'}</p></section>`;
  const o=paper.overall;
  const mini=(l,v,c)=>`<div style="background:var(--surface2);border-radius:12px;padding:10px 8px"><div style="font-size:16px;font-weight:700;${c?'color:'+c:''}">${v}</div><div class="xs dim">${l}</div></div>`;
- const dirBadge=t=>`<span class="badge" style="color:${t.dir==='long'?'var(--long)':'var(--short)'};background:color-mix(in srgb,${t.dir==='long'?'var(--long)':'var(--short)'} 16%,transparent)">${t.mode==='box'?'박스 ':t.mode==='ema200'?'EMA200 눌림 ':t.mode==='pullback'?'눌림목 '+(t.grade?t.grade+'등급 ':''):t.mode==='stage6'?'스테이지6 '+(t.grade?t.grade+'등급 ':''):t.mode==='structure'?'구조전환 '+(t.kindLabel?t.kindLabel+' ':'')+(t.checkScore!==null&&t.checkScore!==undefined?'체크 '+t.checkScore+'점 ':''):''}${t.dir==='long'?'롱':'숏'}${t.mode==='ema200'||t.mode==='pullback'||t.mode==='stage6'||t.mode==='structure'||t.score===null||t.score===undefined?'':' '+fmtScore(t.score)+'점'}</span>`;
+ const dirBadge=t=>`<span class="badge" style="color:${t.dir==='long'?'var(--long)':'var(--short)'};background:color-mix(in srgb,${t.dir==='long'?'var(--long)':'var(--short)'} 16%,transparent)">${t.mode==='box'?'박스 ':t.mode==='ema200'?'EMA200 눌림 ':t.mode==='pullback'?'눌림목 '+(t.grade?t.grade+'등급 ':''):t.mode==='stage6'?'스테이지6 '+(t.grade?t.grade+'등급 ':''):t.mode==='structure'?'구조전환 '+(t.kindLabel?t.kindLabel+' ':'')+(t.checkScore!==null&&t.checkScore!==undefined?'체크 '+t.checkScore+'점 ':''):t.mode==='arrow_pullback'?'화살표 눌림 ':''}${t.dir==='long'?'롱':'숏'}${t.mode==='ema200'||t.mode==='pullback'||t.mode==='stage6'||t.mode==='structure'||t.mode==='arrow_pullback'||t.score===null||t.score===undefined?'':' '+fmtScore(t.score)+'점'}</span>`;
  let html=head;
  if(paper.notice)html+=`<p class="warnbox" style="background:color-mix(in srgb,var(--warn) 14%,transparent)">⚠ ${esc(paper.notice)}</p>`;
  html+=`<div class="grid4 num">
@@ -5868,7 +6151,7 @@ function paperHtml(){
   html+=`<div style="margin-top:16px"><h3 class="small" style="margin:0">백테스트 vs 가상 실전 기대값</h3>
   <table class="stat num"><tr><th>구분</th><th>백테스트</th><th>가상 실전</th><th>종료 거래</th></tr>
   ${paper.compare.map(c=>`<tr><td style="font-weight:600">${esc(c.label)}</td><td>${c.backtestR===null||c.backtestR===undefined?'재검증 필요':fmtR(c.backtestR)}</td><td style="font-weight:600;color:${rColor(c.paperR)}">${fmtR(c.paperR)}</td><td>${c.trades}${c.trades<30?' <span class="xs" style="color:var(--warn)">표본 부족</span>':''}</td></tr>`).join('')}
-  </table><p class="xs dim">옛 백테스트 수치(전량 2R 방식)는 절반익절·EMA500·펀딩 간격 변경으로 무효라 백테스트 칸은 <b style="color:var(--text)">재검증 필요</b>로 표시합니다 (옛 방식 수치 — 재검증 필요: 눌림목 365일 1,621거래 +0.056R 등). 가상 실전 거래가 30건은 넘어야 비교가 의미 있어요.</p></div>`;
+  </table><p class="xs dim">옛 백테스트 수치(전량 2R 방식)는 절반익절·EMA500·펀딩 간격 변경으로 무효라 백테스트 칸은 <b style="color:var(--text)">재검증 필요</b>로 표시합니다 (옛 방식 수치 — 재검증 필요: 눌림목 365일 1,621거래 +0.056R 등). 화살표 눌림 (롱만)만 2026-12-28 검증값 롱 96건 +0.198R을 표시합니다. 가상 실전 거래가 30건은 넘어야 비교가 의미 있어요.</p></div>`;
   if(paper.byExitMode)html+=statTable('청산 방식별 (옛 전량 2R / 새 1R 절반+2R 나머지)',paper.byExitMode,true);
   html+=statTable('점수 구간별 (추세)',paper.byBand);
   html+=statTable('모드별',paper.byMode);
@@ -5937,7 +6220,7 @@ function render(){
  <section>
  <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">
  <div><h1 style="font-size:20px;margin:0">선물 종목 스캐너</h1>
- <p class="small dim" style="margin:2px 0 0">바이비트 USDT 무기한 코인 종목만 (주식·ETF·금 등 TradFi 제외) · 4h 마감봉 기준 · 추세 종목 + 눌림목(실전 후보) + 구조전환(체크 4점 전용) 탭 · 파이썬 로컬 버전 v__VERSION__</p></div>
+ <p class="small dim" style="margin:2px 0 0">바이비트 USDT 무기한 코인 종목만 (주식·ETF·금 등 TradFi 제외) · 4h 마감봉 기준 · 추세 종목 + 눌림목(실전 후보) + 구조전환(체크 4점 전용) + 화살표 눌림(롱만) 탭 · 파이썬 로컬 버전 v__VERSION__</p></div>
  <div style="display:flex;flex-direction:column;gap:8px;flex-shrink:0">
  <button class="btn" ${scanning?'disabled':''} onclick="runScan()">${scanning?'스캔 중…':'지금 스캔'}</button>
  <button class="btn-outline" onclick="document.getElementById('paper').scrollIntoView({behavior:'smooth'})">성적표 ↓</button>
@@ -5966,9 +6249,11 @@ function render(){
  <button class="${scanTab==='trend'?'on':''}" style="${scanTab==='trend'?'background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)':''}" onclick="scanTab='trend';render()">추세 종목</button>
  <button class="${scanTab==='pullback'?'on':''}" style="${scanTab==='pullback'?'background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)':'color:var(--accent)'}" onclick="scanTab='pullback';render()">눌림목 (실전 후보)${scan&&Array.isArray(scan.pullbackRows)?' '+scan.pullbackRows.length:''}</button>
  <button class="${scanTab==='structure'?'on':''}" style="${scanTab==='structure'?'background:color-mix(in srgb,var(--entry) 18%,transparent);color:var(--entry)':'color:var(--entry)'}" onclick="scanTab='structure';render()">구조전환 (체크 4점)${scan&&Array.isArray(scan.structureRows)?' '+structureRows4().length:''}</button>
+ <button class="${scanTab==='arrowPullback'?'on':''}" style="${scanTab==='arrowPullback'?'background:color-mix(in srgb,var(--arrow) 18%,transparent);color:var(--arrow)':'color:var(--arrow)'}" onclick="scanTab='arrowPullback';render()">화살표 눌림 (롱만)${scan&&Array.isArray(scan.arrowPullbackRows)?' '+arrowPullbackRows().length:''}</button>
  </div>
  ${scanTab==='pullback'?`<h2 style="font-size:16px;margin:12px 0 0">눌림목 재진입 <span class="badge" style="color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)">실전 후보 (옛 방식 검증 통과, 새 방식 재검증 필요)</span> <span class="xs dim">운용 2순위</span></h2>${pullbackListHtml()}`:''}
  ${scanTab==='structure'?`<h2 style="font-size:16px;margin:12px 0 0">구조전환 <span class="badge" style="color:var(--entry);background:color-mix(in srgb,var(--entry) 16%,transparent)">스윙 돌파 · 체크 4점(강함) 전용</span> <span class="xs dim">운용 3순위</span></h2>${structureListHtml()}`:''}
+ ${scanTab==='arrowPullback'?`<h2 style="font-size:16px;margin:12px 0 0">화살표 눌림 재진입 <span class="badge" style="color:#fff;background:var(--arrow)">실전 후보 · 롱만 (숏 제외)</span> <span class="xs dim">검증됨 · 마지막 마감봉 신호만</span></h2>${arrowPullbackListHtml()}`:''}
  </section>
  <section style="margin-top:20px;${scanTab!=='trend'?'display:none':''}">
  <h2 style="font-size:16px;margin:0">추세 종목</h2>
@@ -6482,13 +6767,14 @@ class Handler(BaseHTTPRequestHandler):
                 return v if math.isfinite(v) else None
 
             mode = params.get("mode", "trend")
-            if mode not in ("trend", "pullback", "structure", "arrow", "arrowPullback"):
+            if mode not in ("trend", "pullback", "structure", "arrow", "arrowPullback",
+                            "arrowPullback60", "arrowPullback20"):
                 self._bad_request("백테스트 모드 형식이 올바르지 않습니다.")
                 return
             clean = {
                 "mode": mode,
-                "days": _int_param("days", 365 if mode in ("arrow", "arrowPullback") else 180),
-                "topN": _int_param("topN", 30 if mode in ("arrow", "arrowPullback") else 20),
+                "days": _int_param("days", 365 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 180),
+                "topN": _int_param("topN", 30 if mode in ("arrow", "arrowPullback", "arrowPullback60", "arrowPullback20") else 20),
                 "minScore": _int_param("minScore", 40),
                 "feePctPerSide": _float_param("feePctPerSide", 0.055),
                 "slippagePctPerSide": _float_param("slippagePctPerSide", 0.02),
