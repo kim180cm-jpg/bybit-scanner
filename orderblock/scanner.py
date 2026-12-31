@@ -540,7 +540,7 @@ def check_update():
     remote_version = manifest.get("version", "")
     return {
         "current": VERSION, "latest": remote_version,
-        "has_update": bool(remote_version) and remote_version != VERSION,
+        "has_update": bool(remote_version) and remote_version > VERSION,  # 옛 버전으로 되돌리지 않음
         "notes": manifest.get("notes", ""),
         "manifest": manifest,
     }
@@ -551,7 +551,7 @@ def apply_update():
     if not info["has_update"]:
         return {"ok": False, "message": "이미 최신 버전입니다."}
     manifest = info["manifest"]
-    url = manifest["scanner_url"]
+    url = manifest["scanner_url"] + "?t=" + str(int(time.time()))
     req = urllib.request.Request(url, headers={"User-Agent": "orderblock-scanner/" + VERSION})
     with urllib.request.urlopen(req, timeout=30) as resp:
         content = resp.read()
