@@ -1,6 +1,6 @@
 {
-  "version": "v2027.01.01.2",
+  "version": "v2027.01.01.3",
   "scanner_url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/scanner.py",
-  "sha256": "cf2841efa683007f356eb15eebd2bc61b833a43ce231b76c6acb095a81200f06",
-  "notes": "숏 점검·보완: 하락 갭이 두 번째 하락봉에서 생겨도 탐지, 구간 전부 검사(숏이 밀려나지 않게), 진입 신호 손익비 익절 자리를 강한 움직임 극값 너머로 수정. 롱·숏 합성 점검 16개 통과."
+  "sha256": "6daf07cc905385864059ce0e57199efad11c83b43b31e1fb920b3a6f1237170e",
+  "notes": "종목 클릭 수정: 카드 전체를 누르면 분석이 펼쳐지고 펼쳐진 분석으로 화면이 이동합니다. 카드에 펼침/닫힘 표시 추가. 다른 규칙은 그대로입니다."
 }
