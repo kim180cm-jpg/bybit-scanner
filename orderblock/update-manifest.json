@@ -1,6 +1,6 @@
 {
-  "version": "v2027.01.01.1",
+  "version": "v2027.01.01.2",
   "scanner_url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/scanner.py",
-  "sha256": "bbe5b655869284ff74329cad0bf845e16a113f9224b16d5c9d82eb629794455a",
-  "notes": "오더블록 독립 검색기 첫 버전. 일봉 방향, 4시간봉 오더블록+갭+구조돌파, 미사용 구간만, 손익비 3:1 이상, S/A등급만 표시."
+  "sha256": "abdbcac8f074e8a9b83fe3f80cebbfa53a8e4c1ba36f106390a7fbaa95aed72e",
+  "notes": "숏 점검·보완: 하락 갭이 두 번째 하락봉에서 생겨도 탐지, 구간 전부 검사(숏이 밀려나지 않게), 진입 신호 손익비 익절 자리를 강한 움직임 극값 너머로 수정. 롱·숏 합성 점검 16개 통과."
 }
