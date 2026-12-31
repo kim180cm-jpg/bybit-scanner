@@ -71,10 +71,12 @@ check("2e. EMA20/50/200 + 진입/손절선만",
       and "mini_chart_data(c1d, bars=60" in SRC,
       "차트 데이터(4h 80봉/일봉 60일)와 EMA·진입/손절선이 있어야 함")
 
-# 3) 오늘의 1등 종목 판정
-check("3. 오늘의 1등 종목 판정 카드 (6체크)",
+# 3) 오늘의 1등 종목 판정 (실시간 후보 중 5체크, BTC 체크 없음)
+check("3. 오늘의 1등 종목 판정 카드 (실시간 5체크)",
       "오늘의 1등 종목 판정" in SRC and "topPickChecks" in SRC
-      and "6체크" in SRC)
+      and "5체크" in SRC and "지금 실시간 후보 없음, 쉬세요" in SRC
+      and "isLiveCandidate(row,dir)" in segment(
+          "function todayTopPickHtml()"))
 
 # 4) 레버리지 선택 + 원화 금액
 lev = segment("function leverageSelectorHtml(") or SRC
@@ -110,11 +112,11 @@ check("7a. 패턴 배지 추세·돌파 눌림 카드 + 오늘의 1등 (아이�
       and "패턴 겹침" in SRC and "참고 경고 · 반대 패턴" in SRC
       and "진입 금지 아님" in SRC,
       "추세·돌파 눌림 카드와 1등 카드에 patternBadgesHtml 호출, 아이콘 13종, 반대 패턴 참고 경고가 있어야 함")
-check("7b. 오늘의 1등 선정 순서 (6체크 → 패턴 겹침 → 선정점수 → 거래대금)",
+check("7b. 오늘의 1등 선정 순서 (5체크 → 패턴 겹침 → 선정점수 → 거래대금)",
       "b.passCount-a.passCount||b.patternOverlap-a.patternOverlap"
       "||b.rankScore-a.rankScore||b.item.row.turnover24h" in SRC
       and "패턴 겹침 있음" in SRC,
-      "1등 정렬이 통과 수 → 패턴 겹침 → 선정 점수 → 거래대금 순이어야 함")
+      "1등 정렬이 5체크 통과 수 → 패턴 겹침 → 선정 점수(BTC 가감 없음) → 거래대금 순이어야 함")
 guide = segment("function guideHtml()")
 check("7c. 가이드 패턴 설명·검증 수치·아이콘 범례",
       "patternLegendHtml()" in guide and "564건" in guide
@@ -152,27 +154,31 @@ except Exception as exc:  # 탐지 코드 자체가 깨진 경우도 실패로 �
 check("7d. 패턴 탐지 자가점검 (합성 캔들 핀바/음봉장악형/흑삼병)",
       _selftest_ok, _selftest_detail)
 
-# 8) 실시간 자리 후보 (청록 ◆ 실시간 / 금색 4시간봉 / 둘 다 유효)
-check("8a. 실시간 배지·이중 테두리·필터·가이드 범례",
+# 8) 실시간 본선 (지금 조건 맞는 것만 진입자리, 마감봉만이면 참고)
+_page = SRC[SRC.index("PAGE = "):]
+check("8a. 실시간 본선 배지·필터·마감봉 참고·가이드",
       all(x in SRC for x in (
           "live_temp_candle", "live_candidate_ok",
-          "const both=gold&&liveCand&&!warn;",
+          "const both=liveCand&&closedRef&&!warn;",
           "live_ema20_dist_atr", "실시간 과열 보류", "EMA20에서 방향 쪽",
-          "◆ 실시간", "좋은 자리 아직 유효", "4시간봉</span>",
+          "★ 실시간 진입 후보", "마감봉 참고", "마감봉도 좋음",
           "outline:2px solid var(--teal)",
-          "linear-gradient(90deg,var(--gold-strong),var(--teal-strong))",
-          "실시간 자리만 (", "봉 마감 전에 사라질 수",
-          "마감봉 금색이 1순위", "지금 진입자리 좋은 종목 없음",
-          "나머지 후보", "분석글 미리보기(한두 줄)"))
+          "★ 실시간 진입 후보만 (", "지금 실시간 진입 후보 없음",
+          "나머지 후보", "분석글 미리보기(한두 줄)",
+          "실시간 본선은 마감봉 백테스트와 진입시점이 달라 재검증이 필요"))
       and "liveBadgesHtml(top.item)" in segment("function todayTopPickHtml()")
-      and "liveCardStyle(top.item,false)" in segment("function todayTopPickHtml()"),
-      "실시간/금색/둘 다 유효 배지, 이중 테두리, 실시간 필터, 가이드 범례, "
-      "오늘의 1등 이중 표시가 있어야 함")
-check("8b. 카드 방향 (금색 유지·반대 실시간 배지 / 실시간 방향 전환)",
-      "goldDirs" in SRC and "liveDirs" in SRC
+      and "liveCardStyle(top.item,false)" in segment("function todayTopPickHtml()")
+      and all(x not in _page for x in (
+          "좋은 자리 아직 유효", "역행 숨기기", "hideAgainst",
+          "marketFilter", "goldOnly", "BTC 역행", "againstStripe",
+          "marketChip", "btcAlignment")),
+      "실시간 진입 후보 배지·필터 하나·마감봉 참고가 있고, 역행 숨기기·"
+      "빨간 역행 배지·왼쪽 빨간 띠·금색만 필터가 라이브 화면에 없어야 함")
+check("8b. 카드 방향 (실시간 후보 방향 우선, 양방향이면 실시간 점수 높은 쪽)",
+      "liveDirs" in SRC and "goldDirs" not in SRC
       and "실시간 반대 방향" in SRC and "function pickDir(row)" in SRC,
-      "pickDir가 금색 방향을 유지하고, 금색이 없으면 실시간 방향으로 "
-      "보여줘야 하며 반대 방향 실시간 배지가 있어야 함")
+      "pickDir가 실시간 후보 방향을 먼저 고르고, 양방향 다 후보면 "
+      "실시간 점수 높은 쪽이어야 함")
 _rest = segment("function compactRow(")
 check("8c. 나머지 후보 미리보기 + 펼치면 전체 분석글·미니차트 펼침",
       "restAnalysisLines(item)" in _rest
@@ -224,16 +230,16 @@ try:
     _ema_dist = _sc.live_ema20_dist_atr(1, _cm["ema20"], _live_price,
                                         _cm["atrVal"])
     _cand = _sc.live_candidate_ok(_live["score"], _live["triggerKind"],
-                                  "aligned", _move, _ema_dist)
+                                  _move, _ema_dist)
     _over_move = _sc.live_move_atr(
         1, _closed_price, _closed_price + 0.6 * _cm["atrVal"], _cm["atrVal"])
     _over_cand = _sc.live_candidate_ok(_live["score"], _live["triggerKind"],
-                                       "aligned", _over_move, _ema_dist)
+                                       _over_move, _ema_dist)
     # EMA20 거리 과열 경계: 1.49×ATR 통과, 1.50×ATR 제외 (롱·숏 양쪽)
     _ema_edge_ok = (
-        _sc.live_candidate_ok(65, "눌림 재돌파", "aligned", 0.0, 1.49)
-        and not _sc.live_candidate_ok(65, "눌림 재돌파", "aligned", 0.0, 1.50)
-        and not _sc.live_candidate_ok(65, "눌림 재돌파", "aligned", 0.0, None)
+        _sc.live_candidate_ok(65, "눌림 재돌파", 0.0, 1.49)
+        and not _sc.live_candidate_ok(65, "눌림 재돌파", 0.0, 1.50)
+        and not _sc.live_candidate_ok(65, "눌림 재돌파", 0.0, None)
         and _sc.live_ema20_dist_atr(1, 100.0, 103.0, 2.0) == 1.5
         and _sc.live_ema20_dist_atr(-1, 100.0, 97.0, 2.0) == 1.5
         and _sc.live_ema20_dist_atr(-1, 100.0, 103.0, 2.0) == -1.5)
@@ -360,7 +366,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
       all(x in SRC for x in (
           "sticky-bar", "stickyBarHtml", "다음 4h 마감",
           "card-first-line", "card-second-line", "손절폭 ${side.riskPct",
-          "sixCheckFailLine", "6체크 탈락:",
+          "fiveCheckFailLine", "5체크 탈락:",
           "검증됨(재검증 필요)", "참고용", "관찰 중",
           "옛 방식 수치 — 재검증 필요", "옛 방식 검증 통과, 새 방식 재검증 필요",
           "실시간 거래량은 진행분 환산", "거래대금 상위 30종목",
@@ -368,7 +374,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499"))
-      and 'SCANNER_VERSION = "2026.12.24.46"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.47"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -567,7 +573,7 @@ check("13a. 화살표 눌림 롱만 배지·탭·좋은 종목 그룹·가이드
           "['arrow_pullback','arrow_pullback60','arrow_pullback20'].includes(mode)?'검증됨'",
           "실전 후보 (롱만 · 숏 제외)",
           "화살표 눌림 (롱만)",
-          "진입자리 좋은 종목 ${goodCount}종목만 전체 카드로 표시",
+          "지금 실시간 진입 후보 ${goodCount}종목",
           "232건", "+0.068R", "96건 +0.198R", "136건 -0.024R",
           "숏은 제외하고 롱만 표시합니다",
           '"mode": "arrow_pullback"',
@@ -578,7 +584,9 @@ check("13a. 화살표 눌림 롱만 배지·탭·좋은 종목 그룹·가이드
       and "passModeBadge(meta.mode)" in arrow_card
       and "verifiedLabel(meta.mode)" in arrow_card
       and "patternBadgesHtml(row,dir)" in arrow_card
-      and "sizingBox(row,row.entry,row.stop,row.tp2" in arrow_card
+      and "sizingBox(row,entry,row.stop,tp2" in arrow_card
+      and "btcRefLineHtml()" in arrow_card
+      and "liveValid" in arrow_card
       and "arrowPullbackCard(row,primary.length+i+1)" in SRC,
       "분홍 화살표 눌림 배지+검증됨 라벨, 좋은 종목 그룹 포함, "
       "가이드 검증 숫자(롱 96건 +0.198R·숏 제외), 롱 전용 가드, "
@@ -771,7 +779,7 @@ check("15a. 삭제 매매법 실전/백테스트 제거 + 매매법 목록 갱�
           "def _pullback_backtest_result(",
           "def _structure_backtest_result("))
       and all(x in SRC for x in (
-          "추세 (금색 60–69점)", "200선 화살표 눌림 (롱만)",
+          "추세 (실시간 60–69점)", "200선 화살표 눌림 (롱만)",
           "60선돌파후 눌림", "20선돌파후 눌림",
           "눌림목 (기존 기록)", "구조전환 (기존 기록)",
           '"pullback", "structure"')),
@@ -814,6 +822,8 @@ try:
             _risk = abs(entry - stop)
             return {"symbol": sym, "base": sym[:-4], "mode": mode,
                     "basePeriod": base, "dir": dirn, "entry": entry,
+                    "entryRef": entry, "liveValid": True,
+                    "liveEntry": entry, "livePrice": entry,
                     "stop": stop, "tp1": entry + _sign * _risk,
                     "tp2": entry + 2 * _sign * _risk, "trend": 20.0,
                     "signalTime": 5000}
@@ -897,7 +907,7 @@ check("16a. 화면 순서 (시장→1등→BTC→종목→계산기/가이드/�
       all(i >= 0 for i in _order_idx)
       and _order_idx == sorted(_order_idx)
       and "① 오늘 시장" in SRC and "② 오늘의 1등" in SRC
-      and "③ BTC 분석 차트" in SRC and "④ 진입자리 좋은 종목" in SRC
+      and "③ BTC 분석 차트" in SRC and "④ 지금 실시간 진입 후보" in SRC
       and "⑤ 나머지 후보" in SRC and "⑥ 계산기" in SRC,
       "render 순서가 시장→오늘의 1등→BTC 차트→좋은 종목/나머지→"
       "계산기/가이드/기록/백테스트여야 함")
@@ -910,7 +920,7 @@ check("16b. 밝은 카드 디자인 + 고정 바/배지/버튼 줄바꿈 (겹침
           ".chiprow button.on{", "min-height:44px",
           "@media(max-width:640px)", "overflow-x:clip",
           "market-headline", "market-lines", "score-big",
-          "${fmtScore(score)}/85점", "${fmtScore(top.item.score)}/85점")),
+          "${fmtScore(mainScore)}/85점", "${fmtScore(live.score)}/85점")),
       "밝은 배경/흰 카드 16px, 고정 바·배지·탭 줄바꿈, 큰 버튼, "
       "좁은 창 대응, 카드 첫 줄 점수 만점(/85점)이 있어야 함")
 check("16c. 표 가로 스크롤 상자 + 차트 반응형 (넘침 금지)",
@@ -939,17 +949,19 @@ check("17a. 정리 항목 (죽은 함수·1위 중복 카드·역행만 보기 �
           "['ICT / SMC", "['Elliott", "['그리드", "['뉴스 / 상장 펌프'",
           "['변동성 돌파'", "['RSI·BB", "['베이시스", "['오더플로우",
           "['롱/숏 비율", "['통계적 차익", "['Wyckoff'"))
+      and all(x not in _page for x in (
+          "역행 숨기기", "hideAgainst", "marketFilter", "goldOnly"))
       and all(x in SRC for x in (
-          "[5,10].map", "['hideAgainst','역행 숨기기']", "marketFilter==='hideAgainst'",
+          "[5,10].map", "★ 실시간 진입 후보만",
           "['추세추종 / EMA 정렬'", "['돌파 눌림 (200/60/20선)'",
           "['VWAP 위치'", "['펀딩 / OI 과열'",
           "paper.byPullbackGrade.length",
           "paper.byStructureKind.length",
           "paper.byStructureCheck.length"))
       and _guide17.count("기존 가상 기록은 지우지 않고") == 1,
-      "죽은 함수 4개·롱숏 1위 중복 카드·역행만 보기 필터·등급표 "
-      "제외/실패 항목이 없고, 리스크 빠른 버튼 5%/10%, 역행 숨기기, "
-      "등급표 실전 항목, 가이드 삭제 기록 문장 한곳만 있어야 함")
+      "죽은 함수 4개·롱숏 1위 중복 카드·역행 필터·등급표 "
+      "제외/실패 항목이 없고, 리스크 빠른 버튼 5%/10%, 실시간 후보만 "
+      "필터 하나, 등급표 실전 항목, 가이드 삭제 기록 문장 한곳만 있어야 함")
 
 try:
     sys.path.insert(0, HERE)
@@ -1064,7 +1076,7 @@ try:
 except Exception as exc:
     _reg_cases = _judge_ok = False
     _reg_detail = f"BTC 국면 자가점검 예외: {exc}"
-check("20. BTC 국면 반등/꺾임 판정 (실전·백테스트 동일, 배너·가이드)",
+check("20. BTC 국면 반등/꺾임 판정 (배너·백테스트 동일, 선정 제외)",
       _reg_cases and _judge_ok
       and "btc_candles[i4][\"close\"], btc4h_e20[i4]" in SRC
       and "close4hAboveEma20" in SRC
@@ -1077,6 +1089,54 @@ check("20. BTC 국면 반등/꺾임 판정 (실전·백테스트 동일, 배너�
       and "BTC 횡보 국면 · 일봉 방향 약함, 4시간봉 하락 중" in SRC,
       _reg_detail)
 print(f"   BTC 국면 자가점검 수치: {_reg_detail}")
+
+# 21) BTC 게이트 제거 + 비트 굵은 줄 + 실시간 본선 (2026-12-31)
+try:
+    import inspect as _inspect
+    sys.path.insert(0, HERE)
+    import scanner as _v47
+    _daily47 = {"ema20": 110, "ema50": 100, "lastClose": 115}
+    _tp47 = _v47.top_pick_checks_live(
+        1, 65, "눌림 재돌파", _daily47, 101, 97, 2.0, 0.0001, 99, 10)
+    _pull_cases = (
+        not _v47.pullback_live_validity(1, 100, 95, 94, 2)["valid"]
+        and not _v47.pullback_live_validity(1, 100, 95, 101.2, 2)["valid"]
+        and not _v47.pullback_live_validity(1, 100, 95, 98.8, 2)["valid"]
+        and _v47.pullback_live_validity(1, 100, 95, 100.5, 2)["valid"]
+        and abs(_v47.pullback_live_validity(
+            1, 100, 95, 100.5, 2)["tp2"] - 111.5) < 1e-9)
+    _live_cases = (
+        _v47.live_candidate_ok(65, "눌림 재돌파", 0.1, 0.5)
+        and not _v47.live_candidate_ok(55, "눌림 재돌파", 0.0, 0.0)
+        and not _v47.live_candidate_ok(65, "눌림 재돌파", 0.5, 0.0)
+        and not _v47.live_candidate_ok(65, "눌림 재돌파", 0.0, 1.5)
+        and "alignment" not in _inspect.signature(
+            _v47.live_candidate_ok).parameters
+        and _tp47["pass"] and len(_tp47["checks"]) == 5)
+    _v47_detail = f"실시간={_live_cases} 눌림유효={_pull_cases} 5체크={_tp47}"
+    _v47_ok = _live_cases and _pull_cases
+except Exception as exc:
+    _v47_ok = False
+    _v47_detail = f"v47 자가점검 예외: {exc}"
+check("21a. BTC 게이트 없음·실시간 본선 자가점검 (역행 무관 65점 후보, "
+      "실시간 55점 제외, 과열 제외, 눌림 손절/추격/이탈 제외)",
+      _v47_ok, _v47_detail)
+print(f"   v47 자가점검 수치: {_v47_detail}")
+check("21b. 비트 굵은 줄 (모든 카드·시간대별·확인 불가·실시간 24h)",
+      all("btcRefLineHtml()" in segment(f"function {fn}(")
+          for fn in ("rowCard", "arrowPullbackCard", "todayTopPickHtml",
+                     "compactRow", "btcBannerHtml"))
+      and "비트 방향 참고:" in SRC
+      and "지금 24시간" in SRC and "4시간봉" in SRC and "일봉" in SRC
+      and "비트 방향 참고: 확인 불가 — 다시 스캔" in SRC
+      and "font-size:16px;font-weight:800" in SRC
+      and "l.stop!=null" in _page
+    and "liveChange24hPct" in SRC
+      and 'btc_regime["liveChange24hPct"]' in SRC
+      and "current_candle[\"close\"]" in SRC
+      and "가격 기준: 스캔 시각" in SRC,
+      "추세·선돌파눌림·오늘의 1등·나머지 후보·BTC 배너에 비트 굵은 줄이 "
+      "있고, 티커 실시간 24h와 진행봉 종가 우선·스캔 시각 표시가 있어야 함")
 
 failed = 0
 for name, ok, detail in checks:
