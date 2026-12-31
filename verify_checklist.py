@@ -368,7 +368,7 @@ check("10b. v35 화면·문구 (고정 바·카드 첫 줄·탈락 이유·라�
           "요청 과다(레이트리밋) 가능성", "잠시 뒤 재시도",
           "c4h[-500:]", "c4h[-499:] + [temp]", "warmup_bars = 510",
           "idx - 499"))
-      and 'SCANNER_VERSION = "2026.12.24.45"' in SRC,
+      and 'SCANNER_VERSION = "2026.12.24.46"' in SRC,
       "고정 바/첫 줄/탈락 이유/라벨/재검증/EMA500/펀딩 문구가 있어야 함")
 check("10c. POST 출처 검사 (Host·Origin·Referer 로컬만)",
       "_local_origin_ok" in SRC and '"Origin", "Referer"' in SRC
@@ -1027,6 +1027,56 @@ check("19. 자동 스캔 (첫 스캔 자동 + 15분마다 자동 갱신)",
       and "if(scan&&Date.now()-new Date(scan.asOf).getTime()>15*60000)runScan();" not in SRC,
       "저장 스캔이 없으면 자동 스캔이 시작되지 않거나 15분 자동 갱신이 없음")
 
+
+
+# 20) BTC 국면 반등/꺾임 판정 (2026-12-31): 일봉 하락 중 4h 종가가
+# EMA20 위면 하락 국면이 아니라 횡보(반등 중), 대칭으로 일봉 상승 중
+# 4h 종가가 EMA20 아래면 횡보(꺾이는 중). 실전(judge_btc_regime)과
+# 백테스트(btc_regime_kind_at) 양쪽 같은 규칙, 배너·가이드 문구 포함.
+try:
+    sys.path.insert(0, HERE)
+    import scanner as _reg_sc
+    _k = _reg_sc.btc_regime_kind
+    _reg_cases = (
+        _k("sideways", "down", 101, 100) == "sideways"   # (a) 반등 중
+        and _k("sideways", "down", 99, 100) == "down"    # (b) 하락 유지
+        and _k("sideways", "up", 99, 100) == "sideways"  # (c) 꺾이는 중
+        and _k("up", "down", 101, 100) == "sideways"     # (d) 기존 횡보
+        and _k("down", "down", 99, 100) == "down"        # (e) 모두 하락
+        and _k("up", "up", 101, 100) == "up"
+        and _k("sideways", "up", 101, 100) == "up"
+        and _k("sideways", "down", 100, 100) == "down")
+    def _reg_bars(closes):
+        return [{"start": i, "open": c, "high": c, "low": c,
+                 "close": float(c), "volume": 1.0}
+                for i, c in enumerate(closes)]
+    _c1d = _reg_bars([160 - i for i in range(60)])
+    _bounce = _reg_sc.judge_btc_regime(
+        _reg_bars([160 - i for i in range(60)] + [111.5]), _c1d, 111.5, 4.0)
+    _still_down = _reg_sc.judge_btc_regime(
+        _reg_bars([160 - i for i in range(60)] + [102.5]), _c1d, 102.5, 1.0)
+    _judge_ok = (_bounce["kind"] == "sideways"
+                 and _bounce["dir1d"] == "down"
+                 and _bounce["close4hAboveEma20"] is True
+                 and _still_down["kind"] == "down"
+                 and _still_down["close4hAboveEma20"] is False)
+    _reg_detail = f"케이스={_reg_cases} 반등={_bounce} 하락유지={_still_down}"
+except Exception as exc:
+    _reg_cases = _judge_ok = False
+    _reg_detail = f"BTC 국면 자가점검 예외: {exc}"
+check("20. BTC 국면 반등/꺾임 판정 (실전·백테스트 동일, 배너·가이드)",
+      _reg_cases and _judge_ok
+      and "btc_candles[i4][\"close\"], btc4h_e20[i4]" in SRC
+      and "close4hAboveEma20" in SRC
+      and "BTC 횡보 국면 · 일봉 하락, 4시간봉 반등 중" in SRC
+      and "BTC 횡보 국면 · 일봉 상승, 4시간봉 꺾이는 중" in SRC
+      and "일봉이 하락이어도 4시간봉 종가가 20선(EMA20) 위로 올라서면 "
+          "하락 국면이 아니라 횡보·반등 중" in SRC
+      and "옛 국면 기준으로 잰 수치" in SRC
+      and "BTC 횡보 국면 · 일봉 방향 약함, 4시간봉 상승 중" in SRC
+      and "BTC 횡보 국면 · 일봉 방향 약함, 4시간봉 하락 중" in SRC,
+      _reg_detail)
+print(f"   BTC 국면 자가점검 수치: {_reg_detail}")
 
 failed = 0
 for name, ok, detail in checks:
