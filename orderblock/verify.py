@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""합성 데이터 점검: 오더블록 탐지, 갭 조건, 미터치 제외, 손익비 제외, 계산기 숫자."""
+"""합성 데이터 점검: 롱·숏 오더블록 탐지, 갭 조건, 미터치 제외, 진입 신호,
+손익비 제외, 비트 방향 차단, 계산기 숫자."""
 import scanner as s
 
 
@@ -32,6 +33,32 @@ def bullish_setup(with_gap=True):
     # 이후 가격이 구간(99~100) 위에서 유지 = 미터치
     for k in range(6):
         cs.append(candle(t * 4 * 3600_000, 104.5, 105.5, 103.8, 105)); t += 1
+    return cs
+
+
+
+def bearish_setup(with_gap=True, gap_late=False, pad=0):
+    # 횡보 뒤 강하게 내리기 직전 마지막 양봉(몸통 100 -> 101) + 강한 하락
+    cs = []
+    for i in range(20):
+        cs.append(candle(i * 4 * 3600_000, 100, 100.6, 99.4, 99.8))
+    t = len(cs)
+    cs.append(candle(t * 4 * 3600_000, 100, 101.2, 99.7, 101)); t += 1
+    cs.append(candle(t * 4 * 3600_000, 101, 101.1, 98, 98.2)); t += 1
+    if with_gap and not gap_late:
+        # 하락 갭: 이 봉 고점 99.0 < 두 봉 전 저점 99.7
+        cs.append(candle(t * 4 * 3600_000, 97.8, 99.0, 96, 96.2)); t += 1
+        cs.append(candle(t * 4 * 3600_000, 96.2, 96.8, 94.5, 95.4)); t += 1
+    elif gap_late:
+        # 갭이 두 번째 하락봉에서 생기는 경우: 고점 97.9 < 두 봉 전 저점 98
+        cs.append(candle(t * 4 * 3600_000, 98.2, 99.9, 97.5, 97.8)); t += 1
+        cs.append(candle(t * 4 * 3600_000, 97.0, 97.9, 95, 95.4)); t += 1
+    else:
+        cs.append(candle(t * 4 * 3600_000, 98.2, 99.9, 97, 97.2)); t += 1
+        cs.append(candle(t * 4 * 3600_000, 97.2, 98.5, 95, 95.4)); t += 1
+    # 이후 가격이 구간(100~101) 아래에서 유지 = 미터치
+    for k in range(6 + pad):
+        cs.append(candle(t * 4 * 3600_000, 95.5, 96.2, 94.5, 95)); t += 1
     return cs
 
 
@@ -85,6 +112,81 @@ def main():
     liq = s.liquidation_price(100, 7, "long")
     assert 85 < liq < 87, liq
     ok.append("청산가 근사: 진입 100 롱 7배 = %.2f 확인" % liq)
+
+
+    # 8) 숏 오더블록 탐지: 마지막 양봉 몸통 100~101
+    cs_s = bearish_setup(with_gap=True)
+    shorts = [x for x in s.detect_order_blocks(cs_s) if x["direction"] == "short"]
+    assert shorts, "숏 오더블록을 찾지 못함"
+    zs = shorts[0]
+    assert abs(zs["ob_low"] - 100) < 1e-9 and abs(zs["ob_high"] - 101) < 1e-9, zs
+    ok.append("숏 오더블록 탐지: 마지막 양봉 몸통 구간 100~101 확인")
+
+    # 9) 숏 갭 없으면 제외 / 갭이 두 번째 하락봉에서 생겨도 탐지
+    assert not [x for x in s.detect_order_blocks(bearish_setup(with_gap=False))
+                if x["direction"] == "short"], "하락 갭 없는데 숏 후보가 나옴"
+    assert [x for x in s.detect_order_blocks(bearish_setup(gap_late=True))
+            if x["direction"] == "short"], "두 번째 하락봉 갭을 놓침"
+    ok.append("숏 갭 조건: 갭 없으면 제외, 두 번째 하락봉 갭도 탐지 확인")
+
+    # 10) 숏 미터치 = waiting, 꼬리 터치한 지난 구간 = used 제외
+    assert s.classify_zone(zs, cs_s, []) == "waiting"
+    touched_s = list(cs_s)
+    touched_s.append(candle(999 * 4 * 3600_000, 99, 100.1, 98.5, 98.8))  # 꼬리가 구간 터치
+    touched_s.append(candle(1000 * 4 * 3600_000, 98.8, 99.2, 98, 98.2))
+    assert s.classify_zone(zs, touched_s, []) == "used"
+    ok.append("숏 미터치 판정: 미터치 waiting, 꼬리 터치한 구간 used 제외 확인")
+
+    # 11) 숏 진입 신호: 구간 터치 후 1시간봉이 구간 아래(100 미만)에서 마감
+    trig_s = list(cs_s)
+    trig_s.append(candle(999 * 4 * 3600_000, 99, 100.1, 98.5, 99.5))
+    h1_s = [candle(i * 3600_000, 99.5, 100.1, 99.2, 99.8) for i in range(3)]
+    h1_s.append(candle(9 * 3600_000, 99.8, 100.0, 99.0, 99.5))  # 구간 아래 마감
+    assert s.classify_zone(zs, trig_s, h1_s) == "triggered"
+    ok.append("숏 진입 신호: 터치 후 1시간봉 구간 아래 마감 = triggered 확인")
+
+    # 12) 숏 손익비: 대기·진입 신호 모두 3:1 이상 통과, 3:1 미만 제외
+    plan_s = s.plan_trade(zs, cs_s, 95, "waiting")
+    assert plan_s and plan_s["rr"] >= 3 and plan_s["stop"] > zs["ob_high"], plan_s
+    plan_st = s.plan_trade(zs, cs_s, 99.5, "triggered")
+    assert plan_st and plan_st["rr"] >= 3, plan_st
+    far_s = dict(zs, ob_low=95.2, ob_high=96.0, extreme=94.5)
+    assert s.plan_trade(far_s, cs_s, 95, "waiting") is None
+    ok.append("숏 손익비: 대기 %.2f:1 / 진입 신호 %.2f:1 통과, 3:1 미만 제외 확인"
+              % (plan_s["rr"], plan_st["rr"]))
+
+    # 13) 롱 진입 신호 손익비도 같은 기준 통과
+    plan_lt = s.plan_trade(z, cs, 100.5, "triggered")
+    assert plan_lt and plan_lt["rr"] >= 3, plan_lt
+    ok.append("롱 진입 신호 손익비: %.2f:1 통과 확인" % plan_lt["rr"])
+
+    # 14) 비트 상승이면 숏 차단, 비트 하락/횡보면 숏 후보 표시 (스캔 경로 전체)
+    daily_down = [candle(i * 86400_000, 200 - i * 2, 201 - i * 2, 198 - i * 2, 199 - i * 2)
+                  for i in range(40)]
+    assert s.daily_direction(daily_down) == "down"
+    orig_fetch = s.fetch_klines
+    def fake_fetch(symbol, interval, limit=200):
+        if interval == "240":
+            return bearish_setup(with_gap=True, pad=20)
+        if interval == "D":
+            return daily_down
+        return []
+    s.fetch_klines = fake_fetch
+    try:
+        out_up, _ = s.scan_symbol("TESTUSDT", 95, "up")
+        assert not out_up, "비트 상승인데 숏 후보가 나옴"
+        out_down, _ = s.scan_symbol("TESTUSDT", 95, "down")
+        assert out_down and out_down[0]["direction"] == "short", out_down
+        out_side, _ = s.scan_symbol("TESTUSDT", 95, "sideways")
+        assert out_side and out_side[0]["direction"] == "short", out_side
+    finally:
+        s.fetch_klines = orig_fetch
+    ok.append("비트 차단: 비트 상승 시 숏 차단, 하락/횡보 시 숏 후보 표시 확인")
+
+    # 15) 숏 청산가 근사 (숏 7배는 진입가 위)
+    liq_s = s.liquidation_price(100, 7, "short")
+    assert 113 < liq_s < 115, liq_s
+    ok.append("숏 청산가 근사: 진입 100 숏 7배 = %.2f 확인" % liq_s)
 
     for line in ok:
         print("PASS", line)
