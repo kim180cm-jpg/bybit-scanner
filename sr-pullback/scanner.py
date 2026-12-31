@@ -37,7 +37,7 @@ LIQUIDITY_USD = 3_000_000
 MAX_SYMBOLS = 160
 DAY_MS = 86_400_000
 PORT = 8765
-SCANNER_VERSION = "2026.12.31.4"
+SCANNER_VERSION = "2027.01.01.1"
 # GitHub 공개 저장소 고정 주소 (기존 PC 스캐너와 같은 저장소, 폴더로 구분)
 UPDATE_MANIFEST_URL = ("https://raw.githubusercontent.com/kim180cm-jpg/"
                        "bybit-scanner/main/sr-pullback/update-manifest.json")
@@ -150,6 +150,39 @@ def strong_lines(candles):
         else:
             i += 1
     return lines
+
+
+TF_WEIGHT = {"주봉": 3, "일봉": 2, "4시간봉": 1}
+
+
+def sr_line_list(weekly_lines, daily_lines, price, h4_lines=None):
+    """강한 지지·저항 목록. 주봉·일봉·4시간봉 선을 합치고 1% 안 중복은 강한 쪽만 남긴다.
+
+    강도 점수 = 터치 횟수 × 타임프레임 가중치(주봉 3, 일봉 2, 4시간봉 1).
+    반환: 현재가 아래 지지와 위 저항을 각각 강한 순서로 최대 5개씩.
+    각 항목 {price, source(주봉/일봉/4시간봉), touches, kind(support/resistance), distPct}.
+    """
+    merged = []
+    tagged = ([dict(l, source="주봉") for l in weekly_lines]
+              + [dict(l, source="일봉") for l in daily_lines]
+              + [dict(l, source="4시간봉") for l in (h4_lines or [])])
+    for l in tagged:
+        l["score"] = l["touches"] * TF_WEIGHT[l["source"]]
+    tagged.sort(key=lambda l: (-l["score"], -TF_WEIGHT[l["source"]]))
+    for l in tagged:
+        if any(abs(l["price"] - m["price"]) / m["price"] <= 0.01 for m in merged):
+            continue
+        merged.append(l)
+    out = []
+    for kind in ("resistance", "support"):
+        side = [l for l in merged
+                if (l["price"] > price if kind == "resistance" else l["price"] < price)]
+        side.sort(key=lambda l: (-l["score"], abs(l["price"] - price)))
+        for l in side[:5]:
+            out.append({"price": l["price"], "source": l["source"],
+                        "touches": l["touches"], "kind": kind,
+                        "distPct": (l["price"] - price) / price * 100})
+    return out
 
 
 def atr(candles, period=14):
@@ -369,6 +402,8 @@ def run_scan(progress):
             early = find_early_breakout(h1_early, ticker["price"])
             return {"ticker": ticker, "daily": daily, "h4": h4, "h1Early": h1_early,
                     "early": early, "lines": lines,
+                    "srLines": sr_line_list(weekly_lines, daily_lines, ticker["price"],
+                                            strong_lines(h4)),
                     "lineSource": line_source, "breakouts": breakouts,
                     "trendPassed": trend_passed, "adxAt": adx_at,
                     "structureLabel": structure_label}
@@ -431,6 +466,7 @@ def run_scan(progress):
                      else abs(next_line - price) / risk_dist,
             "grade": None, "state": "early",
             "distToLinePct": e["distPct"], "volMultiple": e["volMultiple"],
+            "srLines": s.get("srLines", []),
             "daily": s["daily"][-90:], "h4": s["h4"][-90:],
             "h1": s["h1Early"][-90:],
             "caution": ("거래량 약함" if e["state"] == "weakVolume"
@@ -502,6 +538,7 @@ def run_scan(progress):
                 "signalTime": signal["time"] if signal else None,
                 "riskPct": None, "roomR": None, "grade": None, "state": "waiting",
                 "distToLinePct": (s["ticker"]["price"] - line) / line * 100,
+                "srLines": s.get("srLines", []),
                 "daily": s["daily"][-90:], "h4": s["h4"][-90:], "h1": h1[-90:],
             }
             if signal:
@@ -769,6 +806,7 @@ PAGE = r"""<!DOCTYPE html>
     <h2 style="margin-top:0">설명서</h2>
     <p><strong>규칙 한 문장:</strong> 주봉·일봉 강한 지지·저항을 4시간봉이 돌파하고, 눌림에서 바뀐 지지선(숏은 저항선)을 터치한 1시간봉이 선 위(숏 아래)에서 마감하면 후보예요. 강한 추세(일봉 고점·저점 구조 + 돌파 시점 ADX 25 이상)가 꼭 동반돼야 하고, 비트 하락이면 롱, 비트 상승이면 숏은 막아요.</p>
     <p><strong>등급:</strong> S등급은 다음 선까지 4R 이상 + ADX 35 이상, A등급은 다음 선까지 4R 이상 + ADX 25~35예요. 그 아래는 화면에 안 올려요.</p>
+    <p><strong>강한 지지·저항 표시:</strong> 종목 분석을 펼치면 강한 지지선과 저항선이 목록으로 떠요. 가격, 형성된 타임프레임(주봉·일봉·4시간봉), 터치 횟수, 현재가에서 거리 %가 표시돼요. 미니차트에도 선이 그어지는데, 보라선은 주봉, 주황선은 일봉, 청록선은 4시간봉에서 형성된 선이고 실선은 저항, 점선은 지지예요. 차트에는 저항·지지 각각 강한 순서로 최대 3개씩만 그려요.</p>
     <p><strong>손절:</strong> 바뀐 지지선 아래(숏은 저항선 위) 0.5ATR 지점이에요. 선이 깨지면 과감하게 손절하는 기준이에요.</p>
     <p><strong>초기 돌파:</strong> 눌림을 기다리면 이미 많이 오른 뒤라서, 돌파 직후 구간을 따로 찾아요. 1시간봉 종가가 직전 48봉 횡보 상단(숏은 하단)을 최근 3봉 안에서 처음 넘고, 돌파 봉 거래량이 평소 2배 이상이며, 현재가가 돌파선에서 3% 이내인 종목만 올려요. 3% 넘게 벌어진 종목은 이미 늦은 자리라 제외하고, 제외 개수는 단계별 숫자에 표시해요. 손절 기준은 돌파선 아래(숏 위) 1시간봉 마감이에요. 거래량이 핵심이라 돌파 봉 거래량이 평소 2배에 못 미치면 "거래량 약함", 돌파 후 다음 봉에서 상승분 절반 이상을 반납하면 "반납 중"으로 따로 표시하고 후보에서 빼요. 카드에 거래량 배수가 표시돼요.</p>
     <p><strong>솔직히:</strong> 이 규칙은 백테스트 판정 기준을 통과하지 못했어요. 그래서 이 검색기는 수익을 보장하는 도구가 아니라, 조건 맞는 종목을 찾아주는 역할만 해요. 하루 한 번만 진입하고, 후보가 있어도 차트 보고 직접 판단하세요.</p>
@@ -928,7 +966,23 @@ function calcPosition(depositKrw,fx,lev,entry,stop,direction){
     stopBeforeLiq:direction==='long'?stop>liqPrice:stop<liqPrice};
 }
 
-function drawChart(id,candles,line,stop){
+const TF_COLOR={'주봉':'#7b2d8b','일봉':'#e67e22','4시간봉':'#16a085'};
+function srListHtml(s){
+  const lines=s.srLines||[];
+  let h='<h4>강한 지지·저항선 (강한 순서)</h4>';
+  if(!lines.length) return h+'<div class="muted">표시할 강한 선이 없어요.</div>';
+  h+='<table><tr><th>구분</th><th>가격</th><th>형성 타임프레임</th><th>터치 횟수</th><th>현재가에서 거리</th></tr>';
+  lines.forEach(l=>{
+    h+='<tr><td><span style="color:'+TF_COLOR[l.source]+';font-weight:900">'+
+      (l.kind==='resistance'?'저항':'지지')+'</span></td><td><strong>'+fmtPrice(l.price)+
+      '</strong></td><td>'+l.source+'</td><td>'+l.touches+'회</td><td>'+
+      (l.distPct>=0?'+':'')+l.distPct.toFixed(2)+'%</td></tr>';
+  });
+  h+='</table><div class="muted">강도는 터치 횟수와 타임프레임으로 봐요. 주봉 선이 일봉보다, 일봉 선이 4시간봉보다 무거워요.</div>';
+  return h;
+}
+
+function drawChart(id,candles,line,stop,srLines){
   const cv=document.getElementById(id); if(!cv||!candles.length) return;
   const ctx=cv.getContext('2d'), W=cv.width, H=cv.height;
   let hi=-1e18, lo=1e18;
@@ -948,6 +1002,20 @@ function drawChart(id,candles,line,stop){
   ctx.beginPath(); ctx.moveTo(0,y(line)); ctx.lineTo(W,y(line)); ctx.stroke();
   ctx.strokeStyle='#c0392b'; ctx.setLineDash([5,4]);
   ctx.beginPath(); ctx.moveTo(0,y(stop)); ctx.lineTo(W,y(stop)); ctx.stroke();
+  // 강한 지지·저항: 저항/지지 각각 강한 순서 최대 3개, 타임프레임별 색 + 라벨
+  const sr=srLines||[];
+  const pick=['resistance','support'].flatMap(k=>sr.filter(l=>l.kind===k).slice(0,3));
+  ctx.font='bold 10px sans-serif'; ctx.textAlign='right';
+  pick.forEach(l=>{
+    if(l.price<lo||l.price>hi) return;
+    ctx.strokeStyle=TF_COLOR[l.source]||'#888';
+    ctx.lineWidth=l.source==='주봉'?2:1;
+    ctx.setLineDash(l.kind==='support'?[2,3]:[]);
+    ctx.beginPath(); ctx.moveTo(0,y(l.price)); ctx.lineTo(W,y(l.price)); ctx.stroke();
+    ctx.fillStyle=TF_COLOR[l.source]||'#888';
+    ctx.fillText(l.source+' '+(l.kind==='resistance'?'저항':'지지'),W-3,y(l.price)-3);
+  });
+  ctx.lineWidth=1; ctx.setLineDash([]);
 }
 
 function detailHtml(s,isWait,isEarly){
@@ -975,7 +1043,12 @@ function detailHtml(s,isWait,isEarly){
       (s.nextLine?fmtPrice(s.nextLine)+(s.roomR!=null?' (공간 '+s.roomR.toFixed(1)+'R)':''):'없음 (공간 큼)')+'</td></tr>'+
     (isEarly?'':'<tr><td>추세 강도</td><td>ADX '+s.adx.toFixed(1)+' · '+s.structure+'</td></tr>')+
     '</table>';
-  h+='<div>파란 선 = '+(isEarly?'돌파선':'지지·저항선')+', 빨간 점선 = 손절 기준</div>';
+  h+=srListHtml(s);
+  h+='<div>파란 선 = '+(isEarly?'돌파선':'기준 지지·저항선')+', 빨간 점선 = 손절 기준<br>'+
+    '<span style="color:#7b2d8b;font-weight:900">보라선 = 주봉</span>, '+
+    '<span style="color:#e67e22;font-weight:900">주황선 = 일봉</span>, '+
+    '<span style="color:#16a085;font-weight:900">청록선 = 4시간봉</span>에서 형성된 강한 선이에요. '+
+    '실선은 저항, 점선은 지지예요. 차트에는 저항·지지 각각 강한 순서로 최대 3개씩만 그려요.</div>';
   h+='<div>일봉<br><canvas id="chD" width="320" height="140"></canvas></div>';
   h+='<div>4시간봉<br><canvas id="ch4" width="320" height="140"></canvas></div>';
   h+='<div>1시간봉<br><canvas id="ch1" width="320" height="140"></canvas></div>';
@@ -1034,16 +1107,16 @@ function renderDetail(){
   if(!result) return;
   const s=result.candidates.find(x=>x.symbol===openSymbol);
   document.getElementById('detail').innerHTML=s?detailHtml(s,false):'';
-  if(s){ drawChart('chD',s.daily,s.line,s.stop); drawChart('ch4',s.h4,s.line,s.stop); drawChart('ch1',s.h1,s.line,s.stop); }
+  if(s){ drawChart('chD',s.daily,s.line,s.stop,s.srLines); drawChart('ch4',s.h4,s.line,s.stop,s.srLines); drawChart('ch1',s.h1,s.line,s.stop,s.srLines); }
   const e=(result.earlyCandidates||[]).find(x=>x.symbol===openEarly);
   document.getElementById('earlyDetail').innerHTML=e?detailHtml(e,false,true):'';
-  if(e && !s){ drawChart('chD',e.daily,e.line,e.stop); drawChart('ch4',e.h4,e.line,e.stop); drawChart('ch1',e.h1,e.line,e.stop); }
+  if(e && !s){ drawChart('chD',e.daily,e.line,e.stop,e.srLines); drawChart('ch4',e.h4,e.line,e.stop,e.srLines); drawChart('ch1',e.h1,e.line,e.stop,e.srLines); }
   const cau=(result.earlyCaution||[]).find(x=>x.symbol===openCaution);
   document.getElementById('earlyCautionDetail').innerHTML=cau?detailHtml(cau,false,true):'';
-  if(cau && !s && !e){ drawChart('chD',cau.daily,cau.line,cau.stop); drawChart('ch4',cau.h4,cau.line,cau.stop); drawChart('ch1',cau.h1,cau.line,cau.stop); }
+  if(cau && !s && !e){ drawChart('chD',cau.daily,cau.line,cau.stop,cau.srLines); drawChart('ch4',cau.h4,cau.line,cau.stop,cau.srLines); drawChart('ch1',cau.h1,cau.line,cau.stop,cau.srLines); }
   const w=result.waiting.find(x=>x.symbol===openWait);
   document.getElementById('waitDetail').innerHTML=w?detailHtml(w,true):'';
-  if(w && !s && !e && !cau){ drawChart('chD',w.daily,w.line,w.stop); drawChart('ch4',w.h4,w.line,w.stop); drawChart('ch1',w.h1,w.line,w.stop); }
+  if(w && !s && !e && !cau){ drawChart('chD',w.daily,w.line,w.stop,w.srLines); drawChart('ch4',w.h4,w.line,w.stop,w.srLines); drawChart('ch1',w.h1,w.line,w.stop,w.srLines); }
 }
 
 // 환율 자동 조회 (실패하면 기본값 유지, 직접 수정 가능)
