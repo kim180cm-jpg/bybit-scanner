@@ -1,6 +1,6 @@
 {
-  "version": "v2027.01.01.4",
+  "version": "v2027.01.01.5",
   "scanner_url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/scanner.py",
-  "sha256": "ac2c6777685ef8ba5ada774502639131423037b122d884deb068fb783f58ff06",
-  "notes": "차트 노란 띠 수정: 오더블록 구간 최소 두께 보장, 테두리선과 구간 라벨 추가, 갭 띠와 구분. 스캔 규칙은 그대로입니다."
+  "sha256": "b7b7209bd61861683d3c2030b323f10a5f9387cbc606ed3760dcbb49a0aec748",
+  "notes": "차트 라벨 축소: 큰 색상 상자를 없애고 가격 라벨은 차트 오른쪽 여백 작은 글씨로, 구간/갭 이름은 띠 안쪽 작은 글씨로 바꿨습니다. 노란 띠는 그대로 보이고 스캔 규칙은 그대로입니다."
 }
