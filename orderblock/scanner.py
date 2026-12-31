@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.2"
+VERSION = "v2027.01.01.3"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -583,7 +583,8 @@ button:disabled{opacity:.5}
 .btc.up{color:#0a7d33}.btc.down{color:#c62828}.btc.sideways{color:#8a6d00}
 .meta{background:#fff;border-radius:12px;padding:12px 16px;font-size:13px;line-height:1.7;margin-bottom:12px}
 .cards{display:flex;gap:12px;overflow-x:auto;padding-bottom:10px}
-.card{min-width:230px;background:#fff;border-radius:14px;padding:14px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.card{min-width:230px;background:#fff;border-radius:14px;padding:14px;box-shadow:0 1px 4px rgba(0,0,0,.08);cursor:pointer}
+.card.open{outline:3px solid #1f6feb;outline-offset:2px}
 .card.S{border:3px solid #f2b705}.card.A{border:3px solid #9db8d2}
 .sym{font-size:19px;font-weight:800;cursor:pointer;color:#1f6feb}
 .grade{font-weight:800}
@@ -669,20 +670,22 @@ function render(){
     document.getElementById('detail').innerHTML=''; return;
   }
   wrap.innerHTML=d.candidates.map((x,i)=>`
-    <div class="card ${x.grade}">
-      <div class="sym" onclick="toggle(${i})">${x.symbol.replace('USDT','')}</div>
+    <div class="card ${x.grade}${OPEN===i?' open':''}" onclick="toggle(${i})" role="button" aria-expanded="${OPEN===i}">
+      <div class="sym">${x.symbol.replace('USDT','')}</div>
       <div><span class="grade">${x.grade}등급</span> (${x.score}/8점) · <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span></div>
       ${x.state==='triggered'?'<div class="trig">진입 신호: 구간 터치 후 1시간봉 마감 확인. 다음 1시간봉 시가 진입 자리</div>':'<div>구간까지 거리 '+x.dist_pct+'% (아직 터치 안 함)</div>'}
       <div>현재가 ${fmt(x.price)}</div>
       <div>구간 ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)}</div>
       <div>손익비 ${x.rr} : 1</div>
-      <div style="color:#5b6b7a;font-size:12px">종목 이름을 누르면 분석이 펼쳐집니다</div>
+      <div style="color:#1f6feb;font-size:13px;font-weight:800">${OPEN===i?'분석 펼쳐짐 · 다시 누르면 닫힙니다 ▲':'카드 누르면 분석 펼쳐집니다 ▼'}</div>
     </div>`).join('');
   if(OPEN!==null && d.candidates[OPEN]) showDetail(OPEN);
+  else document.getElementById('detail').innerHTML='';
 }
 
-function toggle(i){ OPEN = (OPEN===i? null : i);
-  if(OPEN===null){ document.getElementById('detail').innerHTML=''; } else showDetail(OPEN); }
+function toggle(i){ OPEN = (OPEN===i? null : i); render();
+  if(OPEN!==null){ const el=document.getElementById('detail');
+    if(el && el.scrollIntoView) el.scrollIntoView({behavior:'smooth',block:'start'}); } }
 
 function showDetail(i){
   const x=DATA.candidates[i];
