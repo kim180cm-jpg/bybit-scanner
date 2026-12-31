@@ -1,0 +1,6 @@
+{
+  "version": "v2027.01.01.1",
+  "scanner_url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/scanner.py",
+  "sha256": "bbe5b655869284ff74329cad0bf845e16a113f9224b16d5c9d82eb629794455a",
+  "notes": "오더블록 독립 검색기 첫 버전. 일봉 방향, 4시간봉 오더블록+갭+구조돌파, 미사용 구간만, 손익비 3:1 이상, S/A등급만 표시."
+}
