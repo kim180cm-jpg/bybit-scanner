@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.4"
+VERSION = "v2027.01.01.5"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -744,10 +744,12 @@ function drawChart(x){
   const pad=(hi-lo)*0.05||1; lo-=pad; hi+=pad;
   const Y=p=>H-(p-lo)/(hi-lo)*H;
   ctx.clearRect(0,0,W,H);
+  // 오른쪽 여백에 가격 라벨을 작게 둔다. 캔들 영역(plotW)을 침범하지 않는다.
+  const plotW=W-96;
   // 갭(청록) 띠는 캔들 아래에 옅게
   ctx.fillStyle='rgba(0,200,220,.22)';
-  ctx.fillRect(0,Y(x.gap_high),W,Math.max(3,Y(x.gap_low)-Y(x.gap_high)));
-  const bw=W/data.length;
+  ctx.fillRect(0,Y(x.gap_high),plotW,Math.max(3,Y(x.gap_low)-Y(x.gap_high)));
+  const bw=plotW/data.length;
   data.forEach((c,idx)=>{
     const up=c[4]>=c[1]; ctx.strokeStyle=up?'#2ecc71':'#e74c3c'; ctx.fillStyle=ctx.strokeStyle;
     const cx=idx*bw+bw/2;
@@ -758,27 +760,25 @@ function drawChart(x){
   // 오더블록 구간(노란 띠): 구간이 얇아도 최소 10px 두께 보장, 캔들 위에 진하게 + 테두리 + 라벨
   const obTop=Y(x.ob_high), obBot=Y(x.ob_low), obMid=(obTop+obBot)/2;
   const obH=Math.max(10,obBot-obTop), obY=Math.min(H-obH,Math.max(0,obMid-obH/2));
-  ctx.fillStyle='rgba(250,204,21,.45)'; ctx.fillRect(0,obY,W,obH);
+  ctx.fillStyle='rgba(250,204,21,.45)'; ctx.fillRect(0,obY,plotW,obH);
   ctx.strokeStyle='#f59e0b'; ctx.lineWidth=2; ctx.setLineDash([]);
-  ctx.beginPath(); ctx.moveTo(0,obY); ctx.lineTo(W,obY); ctx.moveTo(0,obY+obH); ctx.lineTo(W,obY+obH); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0,obY); ctx.lineTo(plotW,obY); ctx.moveTo(0,obY+obH); ctx.lineTo(plotW,obY+obH); ctx.stroke();
   ctx.lineWidth=1;
-  ctx.font='bold 13px sans-serif';
-  const obLabel='오더블록 구간 '+fmt(x.ob_low)+' ~ '+fmt(x.ob_high);
-  const obLabelW=ctx.measureText(obLabel).width+12;
-  const obLabelY=obY>20?obY-6:obY+obH+16;
-  ctx.fillStyle='rgba(120,80,0,.85)'; ctx.fillRect(W-obLabelW-4,obLabelY-14,obLabelW,18);
-  ctx.fillStyle='#fde047'; ctx.fillText(obLabel,W-obLabelW+2,obLabelY);
-  // 갭 라벨
-  ctx.font='12px sans-serif'; ctx.fillStyle='#22d3ee';
-  const gapLabelY=Math.min(H-4,Math.max(14,Y(x.gap_high)-4));
-  ctx.fillText('갭(FVG) '+fmt(x.gap_low)+' ~ '+fmt(x.gap_high),8,gapLabelY);
+  // 구간/갭 이름은 띠 안쪽 작은 글씨 한 번만, 상자 없이 반투명하게
+  ctx.font='11px sans-serif';
+  ctx.fillStyle='rgba(253,224,71,.85)';
+  ctx.fillText('오더블록',6,obY+obH/2+4);
+  ctx.fillStyle='rgba(34,211,238,.8)';
+  const gapMidY=(Y(x.gap_high)+Y(x.gap_low))/2;
+  if(Math.abs(gapMidY-(obY+obH/2))>14) ctx.fillText('갭',6,Math.min(H-4,Math.max(12,gapMidY+4)));
   const usedLabelY=[];
   const line=(p,color,label)=>{ctx.strokeStyle=color;ctx.setLineDash([6,4]);
-    ctx.beginPath();ctx.moveTo(0,Y(p));ctx.lineTo(W,Y(p));ctx.stroke();ctx.setLineDash([]);
-    let ly=Y(p)-4; if(ly<14) ly=Y(p)+16;
-    while(usedLabelY.some(u=>Math.abs(u-ly)<15)) ly+=15;
+    ctx.beginPath();ctx.moveTo(0,Y(p));ctx.lineTo(plotW,Y(p));ctx.stroke();ctx.setLineDash([]);
+    let ly=Y(p)+4; ly=Math.min(H-4,Math.max(12,ly));
+    while(usedLabelY.some(u=>Math.abs(u-ly)<13)) ly+=13;
+    if(ly>H-4){ly=H-4; while(usedLabelY.some(u=>Math.abs(u-ly)<13)) ly-=13;}
     usedLabelY.push(ly);
-    ctx.fillStyle=color;ctx.font='13px sans-serif';ctx.fillText(label+' '+fmt(p),8,ly);};
+    ctx.fillStyle=color;ctx.font='11px sans-serif';ctx.fillText(label+' '+fmt(p),plotW+6,ly);};
   line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); line(x.target,'#51cf66','익절');
 }
 
