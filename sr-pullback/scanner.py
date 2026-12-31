@@ -12,6 +12,9 @@
 - 무효: 1시간봉 종가가 선을 0.25ATR 이상 깨면 셋업 종료. 손절: 선 바깥 0.5ATR
 - 비트: 일봉 종가 > EMA20이면 상승(숏 차단), 반대면 하락(롱 차단)
 - 등급: S = 다음 선까지 4R 이상 + ADX 35 이상, A = 다음 선까지 4R 이상 + ADX 25~35. 그 아래는 표시 안 함
+- 초기 돌파(별도 묶음): 1시간봉 종가가 직전 48개 1시간봉 횡보 상단(숏 하단)을 최근 3봉 안에서 처음 넘고,
+  돌파 봉 거래량이 직전 20봉 평균 2배 이상이며, 현재가가 돌파선에서 3% 이내일 때만 표시. 많이 벌어지면 제외.
+  손절 기준은 돌파선 아래(숏 위) 1시간봉 마감.
 """
 import hashlib
 import json
@@ -33,7 +36,7 @@ LIQUIDITY_USD = 3_000_000
 MAX_SYMBOLS = 160
 DAY_MS = 86_400_000
 PORT = 8765
-SCANNER_VERSION = "2026.12.31.1"
+SCANNER_VERSION = "2026.12.31.2"
 # GitHub 공개 저장소 고정 주소 (기존 PC 스캐너와 같은 저장소, 폴더로 구분)
 UPDATE_MANIFEST_URL = ("https://raw.githubusercontent.com/kim180cm-jpg/"
                        "bybit-scanner/main/sr-pullback/update-manifest.json")
@@ -92,7 +95,8 @@ def fetch_klines(symbol, interval, limit):
     interval_ms = DAY_MS if interval == "D" else (4 * 3600_000 if interval == "240" else 3600_000)
     now = time.time() * 1000
     candles = [{"t": int(r[0]), "o": float(r[1]), "h": float(r[2]),
-                "l": float(r[3]), "c": float(r[4])} for r in data["result"]["list"]]
+                "l": float(r[3]), "c": float(r[4]),
+                "v": float(r[5]) if len(r) > 5 else 0.0} for r in data["result"]["list"]]
     candles = [c for c in candles if c["t"] + interval_ms <= now]  # 마감된 봉만
     candles.sort(key=lambda c: c["t"])
     return candles
@@ -244,6 +248,60 @@ def find_breakouts(h4, lines):
     return sorted(out, key=lambda b: -b["time"])
 
 
+EARLY_RANGE_BARS = 48      # 횡보 구간: 직전 48개 1시간봉 (2일)
+EARLY_RECENT_BARS = 3      # 최근 3개 마감 1시간봉 안에서 돌파
+EARLY_VOL_MULTIPLE = 2.0   # 돌파 봉 거래량 >= 직전 20봉 평균 2배
+EARLY_MAX_DIST_PCT = 3.0   # 현재가가 돌파선에서 3% 이내일 때만 초기 돌파
+
+
+def find_early_breakout(h1, price):
+    """초기 돌파 탐지. 반환: None 또는 dict(state: candidate|tooFar, ...).
+
+    롱: 돌파 봉 직전 48봉 고점 최고가(횡보 상단)를 최근 3봉 안에서 종가가 처음 넘음.
+    숏: 직전 48봉 저점 최저가(횡보 하단)를 종가가 처음 하향 돌파.
+    거래량 2배 이상이어야 하고, 현재가가 돌파선에서 3% 넘게 벌어졌으면 tooFar로 제외한다.
+    """
+    need = EARLY_RANGE_BARS + EARLY_RECENT_BARS + 1
+    if len(h1) < need:
+        return None
+    best = None
+    for idx in range(len(h1) - EARLY_RECENT_BARS, len(h1)):
+        bar, prev = h1[idx], h1[idx - 1]
+        window = h1[idx - EARLY_RANGE_BARS:idx]
+        vol_window = h1[max(0, idx - 20):idx]
+        avg_vol = sum(c.get("v", 0.0) for c in vol_window) / max(1, len(vol_window))
+        if avg_vol <= 0:
+            continue
+        vol_multiple = bar.get("v", 0.0) / avg_vol
+        if vol_multiple < EARLY_VOL_MULTIPLE:
+            continue
+        top = max(c["h"] for c in window)
+        bottom = min(c["l"] for c in window)
+        direction = None
+        line = None
+        if prev["c"] <= top and bar["c"] > top:
+            direction, line = "long", top
+        elif prev["c"] >= bottom and bar["c"] < bottom:
+            direction, line = "short", bottom
+        if direction is None:
+            continue
+        # 돌파 뒤 선 반대편으로 다시 마감했으면 무효
+        after = h1[idx + 1:]
+        if direction == "long" and any(c["c"] < line for c in after):
+            continue
+        if direction == "short" and any(c["c"] > line for c in after):
+            continue
+        dist_pct = (price - line) / line * 100
+        in_range = (0 <= dist_pct <= EARLY_MAX_DIST_PCT) if direction == "long" \
+            else (-EARLY_MAX_DIST_PCT <= dist_pct <= 0)
+        cand = {"direction": direction, "line": line, "idx": idx,
+                "time": bar["t"] + 3600_000, "volMultiple": vol_multiple,
+                "distPct": dist_pct, "state": "candidate" if in_range else "tooFar"}
+        if best is None or cand["time"] > best["time"]:
+            best = cand
+    return best
+
+
 def run_scan(progress):
     tickers = fetch_tickers()
     liquid = sorted([t for t in tickers if t["turnover24h"] >= LIQUIDITY_USD],
@@ -260,10 +318,15 @@ def run_scan(progress):
 
     def stage1(ticker):
         try:
-            with ThreadPoolExecutor(max_workers=2) as ex:
+            with ThreadPoolExecutor(max_workers=3) as ex:
                 f_daily = ex.submit(fetch_klines, ticker["symbol"], "D", 400)
                 f_h4 = ex.submit(fetch_klines, ticker["symbol"], "240", 160)
+                f_h1 = ex.submit(fetch_klines, ticker["symbol"], "60", 90)
                 daily, h4 = f_daily.result(), f_h4.result()
+                try:
+                    h1_early = f_h1.result()
+                except Exception:  # noqa: BLE001
+                    h1_early = []
             if len(daily) < 60 or len(h4) < 50:
                 return None
             weekly = to_weekly(daily)
@@ -290,7 +353,9 @@ def run_scan(progress):
                     else (point["minusDi"] > point["plusDi"])
                 if structure_ok and point["adx"] >= 25 and di_ok:
                     trend_passed.append(b)
-            return {"ticker": ticker, "daily": daily, "h4": h4, "lines": lines,
+            early = find_early_breakout(h1_early, ticker["price"])
+            return {"ticker": ticker, "daily": daily, "h4": h4, "h1Early": h1_early,
+                    "early": early, "lines": lines,
                     "lineSource": line_source, "breakouts": breakouts,
                     "trendPassed": trend_passed, "adxAt": adx_at,
                     "structureLabel": structure_label}
@@ -307,8 +372,52 @@ def run_scan(progress):
         stage1_results = list(ex.map(stage1, liquid))
 
     funnel = {"breakout": 0, "trendPass": 0, "waiting": 0, "touchConfirmed": 0,
-              "btcBlocked": 0, "belowGrade": 0, "staleSignal": 0, "candidates": 0}
-    candidates, waiting = [], []
+              "btcBlocked": 0, "belowGrade": 0, "staleSignal": 0, "candidates": 0,
+              "earlyDetected": 0, "earlyTooFar": 0, "earlyBtcBlocked": 0,
+              "earlyCandidates": 0}
+    candidates, waiting, early_candidates = [], [], []
+
+    # 초기 돌파 묶음 (눌림목 후보와 별도)
+    for s in stage1_results:
+        if not s or not s.get("early"):
+            continue
+        e = s["early"]
+        funnel["earlyDetected"] += 1
+        if e["state"] == "tooFar":
+            funnel["earlyTooFar"] += 1
+            continue
+        is_long = e["direction"] == "long"
+        if (is_long and btc_direction == "down") or (not is_long and btc_direction == "up"):
+            funnel["earlyBtcBlocked"] += 1
+            continue
+        line = e["line"]
+        price = s["ticker"]["price"]
+        atr1h = atr(s["h1Early"]) if s["h1Early"] else 0.0
+        stop = line - 0.25 * atr1h if is_long else line + 0.25 * atr1h
+        next_cands = sorted(
+            [l["price"] for l in s["lines"]
+             if (l["price"] > price * 1.001 if is_long else l["price"] < price * 0.999)],
+            reverse=not is_long)
+        next_line = next_cands[0] if next_cands else None
+        risk_dist = abs(price - stop)
+        early_candidates.append({
+            "symbol": s["ticker"]["symbol"], "base": s["ticker"]["symbol"][:-4],
+            "kind": "early", "direction": e["direction"], "line": line,
+            "lineSource": "횡보", "lineTouches": EARLY_RANGE_BARS,
+            "breakoutTime": e["time"], "adx": 0.0,
+            "structure": "초기 돌파 (눌림 대기 아님)", "price": price,
+            "atr4h": atr(s["h4"]), "stop": stop, "nextLine": next_line,
+            "entry": price, "signalTime": e["time"],
+            "riskPct": risk_dist / price * 100 if price else None,
+            "roomR": None if (next_line is None or risk_dist == 0)
+                     else abs(next_line - price) / risk_dist,
+            "grade": None, "state": "early",
+            "distToLinePct": e["distPct"], "volMultiple": e["volMultiple"],
+            "daily": s["daily"][-90:], "h4": s["h4"][-90:],
+            "h1": s["h1Early"][-90:],
+        })
+        funnel["earlyCandidates"] += 1
+    early_candidates.sort(key=lambda x: -x["volMultiple"])
     now = time.time() * 1000
     with_trend = [s for s in stage1_results if s and s["trendPassed"]]
     funnel["breakout"] = len([s for s in stage1_results if s and s["breakouts"]])
@@ -438,6 +547,7 @@ def run_scan(progress):
         "btcPrice": btc_last["c"] if btc_last else 0,
         "btcEma20": btc_ema20,
         "candidates": candidates,
+        "earlyCandidates": early_candidates[:30],
         "waiting": waiting[:30],
         "failedSymbols": failed[0],
     }
@@ -606,7 +716,13 @@ PAGE = r"""<!DOCTYPE html>
     <div id="ruleLine" style="margin-top:6px"></div>
   </div>
   <div class="card">
-    <h2 style="margin-top:0">후보 종목 (S·A등급만)</h2>
+    <h2 style="margin-top:0">초기 돌파 후보 (돌파 직후)</h2>
+    <div class="muted" style="margin-bottom:10px">1시간봉 종가가 직전 48봉 횡보 상단(숏 하단)을 최근 3봉 안에서 넘고, 거래량이 평소 2배 이상이며, 현재가가 돌파선에서 3% 이내인 종목만 올려요. 이미 많이 오른 종목은 제외해요.</div>
+    <div id="early" class="row"><span class="muted">스캔을 기다리는 중이에요…</span></div>
+    <div id="earlyDetail"></div>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0">눌림목 후보 종목 (S·A등급만)</h2>
     <div id="candidates" class="row"><span class="muted">스캔을 기다리는 중이에요…</span></div>
     <div id="detail"></div>
   </div>
@@ -624,11 +740,12 @@ PAGE = r"""<!DOCTYPE html>
     <p><strong>규칙 한 문장:</strong> 주봉·일봉 강한 지지·저항을 4시간봉이 돌파하고, 눌림에서 바뀐 지지선(숏은 저항선)을 터치한 1시간봉이 선 위(숏 아래)에서 마감하면 후보예요. 강한 추세(일봉 고점·저점 구조 + 돌파 시점 ADX 25 이상)가 꼭 동반돼야 하고, 비트 하락이면 롱, 비트 상승이면 숏은 막아요.</p>
     <p><strong>등급:</strong> S등급은 다음 선까지 4R 이상 + ADX 35 이상, A등급은 다음 선까지 4R 이상 + ADX 25~35예요. 그 아래는 화면에 안 올려요.</p>
     <p><strong>손절:</strong> 바뀐 지지선 아래(숏은 저항선 위) 0.5ATR 지점이에요. 선이 깨지면 과감하게 손절하는 기준이에요.</p>
+    <p><strong>초기 돌파:</strong> 눌림을 기다리면 이미 많이 오른 뒤라서, 돌파 직후 구간을 따로 찾아요. 1시간봉 종가가 직전 48봉 횡보 상단(숏은 하단)을 최근 3봉 안에서 처음 넘고, 돌파 봉 거래량이 평소 2배 이상이며, 현재가가 돌파선에서 3% 이내인 종목만 올려요. 3% 넘게 벌어진 종목은 이미 늦은 자리라 제외하고, 제외 개수는 단계별 숫자에 표시해요. 손절 기준은 돌파선 아래(숏 위) 1시간봉 마감이에요.</p>
     <p><strong>솔직히:</strong> 이 규칙은 백테스트 판정 기준을 통과하지 못했어요. 그래서 이 검색기는 수익을 보장하는 도구가 아니라, 조건 맞는 종목을 찾아주는 역할만 해요. 하루 한 번만 진입하고, 후보가 있어도 차트 보고 직접 판단하세요.</p>
   </div>
 </div>
 <script>
-let result=null, openSymbol=null, openWait=null;
+let result=null, openSymbol=null, openWait=null, openEarly=null;
 let calc={krw:80000, fx:1400, lev:5};
 const fmtKrw=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const fmtPrice=n=>n>=100?n.toLocaleString('en-US',{maximumFractionDigits:2}):n>=1?n.toFixed(4):n.toPrecision(4);
@@ -703,6 +820,15 @@ function render(){
       '<span class="grade">'+s.grade+'등급</span> '+s.base+
       ' <span class="'+s.direction+'">'+dirKo(s.direction)+'</span></button>').join('');
   }
+  const eBox=document.getElementById('early');
+  const earlyList=result.earlyCandidates||[];
+  eBox.innerHTML=earlyList.length===0
+    ? '<span class="muted">지금 초기 돌파 구간인 종목이 없어요. 돌파선에서 3% 넘게 벌어진 종목은 제외했어요.</span>'
+    : earlyList.map(s=>
+      '<button class="sym" onclick="toggleEarly(\''+s.symbol+'\')">'+s.base+
+      ' <span class="'+s.direction+'">'+dirKo(s.direction)+'</span> 돌파선 '+
+      (s.distToLinePct>=0?'+':'')+s.distToLinePct.toFixed(2)+'% · 거래량 '+
+      s.volMultiple.toFixed(1)+'배</button>').join('');
   const wBox=document.getElementById('waiting');
   wBox.innerHTML=result.waiting.length===0?'<span class="muted">대기 종목 없음</span>'
     :result.waiting.map(s=>
@@ -721,6 +847,10 @@ function render(){
     ['등급 미달 (다음 선 공간 부족)',f.belowGrade+'개'],
     ['신호 오래됨 (6시간 초과)',f.staleSignal+'개'],
     ['최종 후보 S·A등급',f.candidates+'개'],
+    ['초기 돌파 감지 (거래량 2배 이상)',(f.earlyDetected||0)+'개'],
+    ['초기 돌파 제외 (돌파선에서 3% 넘게 벌어짐)',(f.earlyTooFar||0)+'개'],
+    ['초기 돌파 비트 방향으로 차단',(f.earlyBtcBlocked||0)+'개'],
+    ['초기 돌파 후보',(f.earlyCandidates||0)+'개'],
     ['조회 실패 종목',result.failedSymbols+'개'],
   ];
   document.getElementById('funnel').innerHTML=
@@ -731,6 +861,7 @@ function render(){
 
 function toggleDetail(sym){ openSymbol=openSymbol===sym?null:sym; renderDetail(); }
 function toggleWait(sym){ openWait=openWait===sym?null:sym; renderDetail(); }
+function toggleEarly(sym){ openEarly=openEarly===sym?null:sym; renderDetail(); }
 
 function calcPosition(depositKrw,fx,lev,entry,stop,direction){
   const depositUsdt=fx>0?depositKrw/fx:0;
@@ -769,31 +900,37 @@ function drawChart(id,candles,line,stop){
   ctx.beginPath(); ctx.moveTo(0,y(stop)); ctx.lineTo(W,y(stop)); ctx.stroke();
 }
 
-function detailHtml(s,isWait){
+function detailHtml(s,isWait,isEarly){
   const entry=s.entry||s.price;
   const btcUp=result.btcDirection==='up';
   let h='<div class="detail"><h3 style="margin:0 0 8px">'+
-    (s.grade?s.grade+'등급 ':'')+s.base+' '+dirKo(s.direction)+' 분석</h3>';
+    (isEarly?'초기 돌파 ':s.grade?s.grade+'등급 ':'')+s.base+' '+dirKo(s.direction)+' 분석</h3>';
   h+='<div class="btc">비트 방향 참고: 일봉 '+(btcUp?'상승':'하락')+'</div>';
   h+='<div style="margin:12px 0"><a class="bybit" href="https://www.bybit.com/trade/usdt/'+
     encodeURIComponent(s.symbol)+'" target="_blank" rel="noopener noreferrer">바이비트에서 '+s.base+' 열기 ↗</a></div>';
   h+='<table>'+
-    '<tr><td>'+s.lineSource+' 강한 선 (터치 '+s.lineTouches+'회)</td><td><strong>'+fmtPrice(s.line)+'</strong></td></tr>'+
+    (isEarly
+      ? '<tr><td>돌파선 (직전 48봉 횡보 '+(s.direction==='long'?'상단':'하단')+')</td><td><strong>'+fmtPrice(s.line)+'</strong></td></tr>'+
+        '<tr><td>현재가와 돌파선 거리</td><td><strong>'+(s.distToLinePct>=0?'+':'')+s.distToLinePct.toFixed(2)+'%</strong> (3% 이내만 표시)</td></tr>'+
+        '<tr><td>돌파 봉 거래량</td><td>평소 <strong>'+s.volMultiple.toFixed(1)+'배</strong></td></tr>'
+      : '<tr><td>'+s.lineSource+' 강한 선 (터치 '+s.lineTouches+'회)</td><td><strong>'+fmtPrice(s.line)+'</strong></td></tr>')+
     '<tr><td>현재가</td><td>'+fmtPrice(s.price)+'</td></tr>'+
-    (isWait?'':'<tr><td>진입가 (신호 다음 봉 시가)</td><td><strong>'+fmtPrice(entry)+'</strong></td></tr>')+
-    '<tr><td>손절가 (선 바깥 0.5ATR)</td><td><strong>'+fmtPrice(s.stop)+'</strong></td></tr>'+
+    (isWait?'':'<tr><td>'+(isEarly?'현재가 (진입 판단 기준)':'진입가 (신호 다음 봉 시가)')+'</td><td><strong>'+fmtPrice(entry)+'</strong></td></tr>')+
+    '<tr><td>손절 기준</td><td><strong>'+(isEarly
+      ? '돌파선 '+fmtPrice(s.line)+' '+(s.direction==='long'?'아래':'위')+' 1시간봉 마감 (계산용 손절가 '+fmtPrice(s.stop)+')'
+      : '손절가 '+fmtPrice(s.stop)+' (선 바깥 0.5ATR)')+'</strong></td></tr>'+
     (s.riskPct!=null?'<tr><td>손절폭</td><td>'+s.riskPct.toFixed(2)+'%</td></tr>':'')+
     '<tr><td>다음 '+(s.direction==='long'?'저항':'지지')+'선</td><td>'+
       (s.nextLine?fmtPrice(s.nextLine)+(s.roomR!=null?' (공간 '+s.roomR.toFixed(1)+'R)':''):'없음 (공간 큼)')+'</td></tr>'+
-    '<tr><td>추세 강도</td><td>ADX '+s.adx.toFixed(1)+' · '+s.structure+'</td></tr>'+
+    (isEarly?'':'<tr><td>추세 강도</td><td>ADX '+s.adx.toFixed(1)+' · '+s.structure+'</td></tr>')+
     '</table>';
-  h+='<div>파란 선 = 지지·저항선, 빨간 점선 = 손절가</div>';
+  h+='<div>파란 선 = '+(isEarly?'돌파선':'지지·저항선')+', 빨간 점선 = 손절 기준</div>';
   h+='<div>일봉<br><canvas id="chD" width="320" height="140"></canvas></div>';
   h+='<div>4시간봉<br><canvas id="ch4" width="320" height="140"></canvas></div>';
   h+='<div>1시간봉<br><canvas id="ch1" width="320" height="140"></canvas></div>';
 
   // 레버리지 원화 금액 (리스크 고정 아님: 입금액 기준 표는 계산기에서, 여기선 1R 기준)
-  if(!isWait && s.riskPct!=null){
+  if(!isWait && !isEarly && s.riskPct!=null){
     const riskKrw=15000;
     h+='<h4>레버리지별 필요 증거금 (손절 손실 15,000원 기준)</h4><table>'+
       '<tr><th>레버리지</th><th>포지션 금액</th><th>필요 증거금</th><th>손절 손실</th></tr>';
@@ -836,9 +973,12 @@ function renderDetail(){
   const s=result.candidates.find(x=>x.symbol===openSymbol);
   document.getElementById('detail').innerHTML=s?detailHtml(s,false):'';
   if(s){ drawChart('chD',s.daily,s.line,s.stop); drawChart('ch4',s.h4,s.line,s.stop); drawChart('ch1',s.h1,s.line,s.stop); }
+  const e=(result.earlyCandidates||[]).find(x=>x.symbol===openEarly);
+  document.getElementById('earlyDetail').innerHTML=e?detailHtml(e,false,true):'';
+  if(e && !s){ drawChart('chD',e.daily,e.line,e.stop); drawChart('ch4',e.h4,e.line,e.stop); drawChart('ch1',e.h1,e.line,e.stop); }
   const w=result.waiting.find(x=>x.symbol===openWait);
   document.getElementById('waitDetail').innerHTML=w?detailHtml(w,true):'';
-  if(w && !s){ drawChart('chD',w.daily,w.line,w.stop); drawChart('ch4',w.h4,w.line,w.stop); drawChart('ch1',w.h1,w.line,w.stop); }
+  if(w && !s && !e){ drawChart('chD',w.daily,w.line,w.stop); drawChart('ch4',w.h4,w.line,w.stop); drawChart('ch1',w.h1,w.line,w.stop); }
 }
 
 // 환율 자동 조회 (실패하면 기본값 유지, 직접 수정 가능)
