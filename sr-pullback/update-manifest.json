@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.31.1",
+  "version": "2026.12.31.2",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/sr-pullback/scanner.py",
-  "sha256": "ed3f60616d566bcaeea3a6c5e945062e70a54c1665ade2b3bdc73889664a548d",
-  "notes": "지지·저항 눌림목 검색기 PC 첫 버전. 종목 분석에 바이비트에서 열기 버튼과 업데이트 확인 버튼이 들어 있습니다."
+  "sha256": "2c83c6e18063164750ae71137674f6e333883fc6f2d6fb1319c4554c13edb47a",
+  "notes": "초기 돌파 후보 추가: 1시간봉 횡보 48봉 상단 돌파 + 거래량 2배 이상 + 돌파선에서 3% 이내만 표시. 많이 오른 종목은 제외."
 }
