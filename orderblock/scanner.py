@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.1"
+VERSION = "v2027.01.01.2"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -127,14 +127,14 @@ def detect_order_blocks(candles):
         if a <= 0:
             continue
         window = candles[i + 1:i + 4]  # 강한 움직임 3봉
-        # ---- 롱 오더블록: 하락 캔들 뒤 강한 상승 ----
-        if c["c"] < c["o"]:
+        # ---- 롱 오더블록: 강하게 오르기 직전 마지막 하락 캔들 ----
+        if c["c"] < c["o"] and window[0]["c"] > window[0]["o"]:
             ob_high, ob_low = c["o"], c["c"]  # 몸통 구간
             prior_high = max(x["h"] for x in candles[i - 10:i])
             max_close = max(x["c"] for x in window)
             displacement = max_close - ob_low
             bos = max_close > prior_high  # 구조 돌파
-            gap = find_fvg(candles, i + 1, i + 2, "long")
+            gap = find_fvg(candles, i + 1, i + 3, "long")  # 강한 움직임 3봉 안의 갭
             strong_body = any(x["c"] > x["o"] and (x["c"] - x["o"]) >= 0.8 * a for x in window)
             if bos and gap and displacement >= 1.5 * a and strong_body:
                 zones.append({
@@ -144,16 +144,17 @@ def detect_order_blocks(candles):
                     "atr": a, "displacement_atr": displacement / a,
                     "bos_margin_atr": (max_close - prior_high) / a,
                     "gap_atr": (gap[1] - gap[0]) / a,
+                    "extreme": max(x["h"] for x in window),
                     "formation_end": i + 3,
                 })
-        # ---- 숏 오더블록: 상승 캔들 뒤 강한 하락 ----
-        if c["c"] > c["o"]:
+        # ---- 숏 오더블록: 강하게 내리기 직전 마지막 양봉 ----
+        if c["c"] > c["o"] and window[0]["c"] < window[0]["o"]:
             ob_high, ob_low = c["c"], c["o"]
             prior_low = min(x["l"] for x in candles[i - 10:i])
             min_close = min(x["c"] for x in window)
             displacement = ob_high - min_close
             bos = min_close < prior_low
-            gap = find_fvg(candles, i + 1, i + 2, "short")
+            gap = find_fvg(candles, i + 1, i + 3, "short")  # 강한 움직임 3봉 안의 갭
             strong_body = any(x["c"] < x["o"] and (x["o"] - x["c"]) >= 0.8 * a for x in window)
             if bos and gap and displacement >= 1.5 * a and strong_body:
                 zones.append({
@@ -163,6 +164,7 @@ def detect_order_blocks(candles):
                     "atr": a, "displacement_atr": displacement / a,
                     "bos_margin_atr": (prior_low - min_close) / a,
                     "gap_atr": (gap[1] - gap[0]) / a,
+                    "extreme": min(x["l"] for x in window),
                     "formation_end": i + 3,
                 })
     # 같은 방향에서 구간이 겹치면 더 최근 것만 남긴다
@@ -316,15 +318,23 @@ def plan_trade(zone, candles4h, current_price, state):
     if zone["direction"] == "long":
         entry = current_price if state == "triggered" else zone["ob_high"]
         stop = zone["ob_low"] - 0.1 * a
-        # 익절 자리는 현재가보다 위에 있는 다음 고점이어야 한다
-        target = opposite_liquidity(candles4h, "long", max(entry, current_price))
+        # 익절 자리: 강한 상승이 만든 고점 너머 다음 고점. 구간 바로 위
+        # 작은 고점(구조 돌파 자리)을 익절로 잡으면 손익비가 늘 모자란다.
+        extreme = zone.get("extreme") or max(entry, current_price)
+        target = opposite_liquidity(candles4h, "long", max(entry, current_price, extreme))
+        if not target and extreme > entry:
+            target = extreme
         if not target or entry <= stop:
             return None
         rr = (target - entry) / (entry - stop)
     else:
         entry = current_price if state == "triggered" else zone["ob_low"]
         stop = zone["ob_high"] + 0.1 * a
-        target = opposite_liquidity(candles4h, "short", min(entry, current_price))
+        # 익절 자리: 강한 하락이 만든 저점 너머 다음 저점 (롱과 대칭)
+        extreme = zone.get("extreme") or min(entry, current_price)
+        target = opposite_liquidity(candles4h, "short", min(entry, current_price, extreme))
+        if not target and extreme < entry:
+            target = extreme
         if not target or stop <= entry:
             return None
         rr = (entry - target) / (stop - entry)
@@ -399,7 +409,7 @@ def scan_symbol(symbol, price, btc_dir):
     ddir = daily_direction(daily)
     h1 = None
     out = []
-    for zone in zones[:4]:
+    for zone in zones:  # 방향 차단을 먼저 적용하므로 전부 검사 (숏이 밀려나지 않게)
         # 비트 방향 차단: 비트 하락이면 롱 차단, 비트 상승이면 숏 차단
         if btc_dir == "down" and zone["direction"] == "long":
             continue
@@ -604,12 +614,12 @@ canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:
 <ul>
 <li><b>시간봉:</b> 일봉으로 방향을 정하고, 4시간봉에서 오더블록 구간을 찾고, 진입은 1시간봉 마감으로 확인합니다.</li>
 <li><b>오더블록 구간:</b> 강하게 움직이기 직전 마지막 반대 캔들의 몸통 구간입니다. 강한 움직임은 3봉 안에 1.5×ATR 이상 이동, 몸통 0.8×ATR 이상인 캔들 포함으로 정했습니다.</li>
-<li><b>갭(FVG):</b> 강한 움직임 안에 갭이 있어야 합니다. 갭이 없으면 후보에서 뺍니다.</li>
+<li><b>갭(FVG):</b> 강한 움직임 3봉 안에 갭이 있어야 합니다(롱은 상승 갭, 숏은 하락 갭). 갭이 없으면 후보에서 뺍니다.</li>
 <li><b>구조 돌파(BOS/CHoCH):</b> 강한 움직임이 직전 10봉 고점(롱)/저점(숏)을 종가로 넘어야 합니다.</li>
 <li><b>미사용 구간만:</b> 구간을 한 번이라도 터치했으면(꼬리 터치 포함) 이미 사용된 구간으로 보고 제외합니다. 단, 방금 터치하고 1시간봉이 구간 위(롱)/아래(숏)에서 마감한 경우는 진입 신호로 표시합니다.</li>
 <li><b>진입:</b> 구간 터치 후 1시간봉이 구간 위(롱)/아래(숏)에서 마감하면 다음 1시간봉 시가가 진입 신호입니다.</li>
 <li><b>비트 차단:</b> 비트 하락이면 롱을 막고, 비트 상승이면 숏을 막습니다. 비트 방향은 일봉 종가와 20일선으로 정합니다.</li>
-<li><b>손익비:</b> 익절은 반대쪽 유동성(다음 고점/저점), 손절은 구간 반대편 밖(0.1×ATR 여유). 손익비 3:1 미만은 제외합니다.</li>
+<li><b>손익비:</b> 익절은 강한 움직임이 만든 고점/저점 너머의 다음 고점/저점, 손절은 구간 반대편 밖(0.1×ATR 여유). 손익비 3:1 미만은 제외합니다.</li>
 <li><b>유동성:</b> 24시간 거래대금 300만 달러 이상 종목만 검사합니다.</li>
 <li><b>등급 (8점 만점):</b> 강한 움직임 2.5ATR 이상 2점(1.8ATR 이상 1점), 갭 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점, 일봉 방향 일치 2점(횡보 1점), 구간 나이 30봉 이내 1점, 손익비 4 이상 1점. <b>S등급 7점 이상, A등급 5~6점</b>만 가로로 나열합니다.</li>
 <li><b>리스크:</b> 하루 한 번, 리스크 10% 기준. 손절 손실 15,000원을 기준으로 수량을 계산합니다.</li>
