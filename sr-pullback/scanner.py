@@ -37,7 +37,7 @@ LIQUIDITY_USD = 3_000_000
 MAX_SYMBOLS = 160
 DAY_MS = 86_400_000
 PORT = 8765
-SCANNER_VERSION = "2027.01.01.1"
+SCANNER_VERSION = "2027.01.01.2"
 # GitHub 공개 저장소 고정 주소 (기존 PC 스캐너와 같은 저장소, 폴더로 구분)
 UPDATE_MANIFEST_URL = ("https://raw.githubusercontent.com/kim180cm-jpg/"
                        "bybit-scanner/main/sr-pullback/update-manifest.json")
@@ -814,6 +814,7 @@ PAGE = r"""<!DOCTYPE html>
 </div>
 <script>
 let result=null, openSymbol=null, openWait=null, openEarly=null, openCaution=null;
+let copyState={symbol:null,ok:false,text:''};
 let calc={krw:80000, fx:1400, lev:5};
 const fmtKrw=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const fmtPrice=n=>n>=100?n.toLocaleString('en-US',{maximumFractionDigits:2}):n>=1?n.toFixed(4):n.toPrecision(4);
@@ -1018,6 +1019,63 @@ function drawChart(id,candles,line,stop,srLines){
   ctx.lineWidth=1; ctx.setLineDash([]);
 }
 
+function buildCopyText(s,isWait,isEarly){
+  const entry=s.entry||s.price;
+  const btcUp=result.btcDirection==='up';
+  const r=calcPosition(calc.krw,calc.fx,calc.lev,entry,s.stop,s.direction);
+  const lines=[];
+  lines.push(s.base+' ('+s.symbol+') 현재가 '+fmtPrice(s.price));
+  lines.push('등급: '+(isEarly?'초기 돌파':s.grade?s.grade+'등급':'대기 종목')+(s.caution?' ('+s.caution+')':''));
+  lines.push('방향: '+dirKo(s.direction));
+  lines.push('비트 방향: 일봉 '+(btcUp?'상승':'하락'));
+  lines.push('진입 가격: '+fmtPrice(entry));
+  lines.push('손절 가격: '+fmtPrice(s.stop));
+  lines.push('익절 가격: '+(s.nextLine?fmtPrice(s.nextLine)+' (다음 '+(s.direction==='long'?'저항':'지지')+'선)':'없음 (다음 선 없음, 공간 큼)'));
+  if(s.riskPct!=null) lines.push('손절폭: '+s.riskPct.toFixed(2)+'%');
+  lines.push('다음 '+(s.direction==='long'?'저항':'지지')+'선: '+(s.nextLine?fmtPrice(s.nextLine)+(s.roomR!=null?' (공간 '+s.roomR.toFixed(1)+'R)':''):'없음 (공간 큼)'));
+  if(s.volMultiple!=null) lines.push('거래량 배수: 평소 '+s.volMultiple.toFixed(1)+'배 (기준 2배 이상)');
+  if(!isEarly && s.adx!=null) lines.push('추세 강도: ADX '+s.adx.toFixed(1)+' · '+(s.structure||''));
+  lines.push('강한 지지·저항 목록:');
+  const sr=s.srLines||[];
+  if(sr.length){
+    sr.forEach(l=>{
+      lines.push('- '+(l.kind==='resistance'?'저항':'지지')+' '+fmtPrice(l.price)+' · '+l.source+' 형성 · 터치 '+l.touches+'회 · 현재가에서 '+(l.distPct>=0?'+':'')+l.distPct.toFixed(2)+'%');
+    });
+  }else{
+    lines.push('- 표시할 강한 선 없음');
+  }
+  lines.push('계산기: 원화 입금 '+fmtKrw(calc.krw)+' = 약 '+r.depositUsdt.toFixed(2)+' USDT · 레버리지 '+calc.lev+'배 · 대략 청산가 '+fmtPrice(r.liqPrice));
+  return lines.join('\n');
+}
+
+async function copyAnalysis(sym,isWait,isEarly){
+  let s=null;
+  if(isEarly){
+    s=(result.earlyCandidates||[]).find(x=>x.symbol===sym)||(result.earlyCaution||[]).find(x=>x.symbol===sym);
+  }else if(isWait){
+    s=result.waiting.find(x=>x.symbol===sym);
+  }else{
+    s=result.candidates.find(x=>x.symbol===sym);
+  }
+  if(!s) return;
+  const text=buildCopyText(s,isWait,isEarly);
+  let ok=false;
+  try{
+    await navigator.clipboard.writeText(text);
+    ok=true;
+  }catch(e){
+    try{
+      const ta=document.createElement('textarea');
+      ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.appendChild(ta); ta.select();
+      ok=document.execCommand('copy');
+      document.body.removeChild(ta);
+    }catch(e2){ ok=false; }
+  }
+  copyState={symbol:sym,ok:ok,text:text};
+  renderDetail();
+}
+
 function detailHtml(s,isWait,isEarly){
   const entry=s.entry||s.price;
   const btcUp=result.btcDirection==='up';
@@ -1026,6 +1084,16 @@ function detailHtml(s,isWait,isEarly){
   h+='<div class="btc">비트 방향 참고: 일봉 '+(btcUp?'상승':'하락')+'</div>';
   h+='<div style="margin:12px 0"><a class="bybit" href="https://www.bybit.com/trade/usdt/'+
     encodeURIComponent(s.symbol)+'" target="_blank" rel="noopener noreferrer">바이비트에서 '+s.base+' 열기 ↗</a></div>';
+  h+='<div style="margin:12px 0"><button class="scan" onclick="copyAnalysis(\''+s.symbol+'\','+(isWait?'true':'false')+','+(isEarly?'true':'false')+')">분석 복사</button>';
+  if(copyState.symbol===s.symbol && copyState.ok){
+    h+=' <span class="ok" style="font-weight:900">복사됐어요</span>';
+  }
+  h+='</div>';
+  if(copyState.symbol===s.symbol && !copyState.ok){
+    h+='<div class="warn">자동 복사가 안 됐어요. 아래 글자를 직접 선택해서 복사해 주세요.</div>'+
+      '<textarea readonly rows="12" style="width:100%;margin-top:8px" onclick="this.select()">'+
+      copyState.text.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</textarea>';
+  }
   h+='<table>'+
     (isEarly
       ? '<tr><td>돌파선 (직전 48봉 횡보 '+(s.direction==='long'?'상단':'하단')+')</td><td><strong>'+fmtPrice(s.line)+'</strong></td></tr>'+
