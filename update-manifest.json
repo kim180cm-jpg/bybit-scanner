@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.24.45",
+  "version": "2026.12.24.46",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/scanner.py",
-  "sha256": "f7e76850218409f361eae74f78edfdab34d728412e274368ec055c126fffa810",
-  "notes": "자동 스캔 수정: 열어둔 동안 15분마다 자동 재스캔, 저장 스캔이 없어도 첫 스캔 자동. 스캐너 화면 크롬 열기 유지. 다른 기능 무변경. paper_trades.json 그대로 두세요."
+  "sha256": "2b5be849402ff0523b9d79155e98973855c9a7231cf2201400315c6df41e6258",
+  "notes": "BTC 국면 판정 수정: 일봉 하락 중 4시간봉 종가가 20선 위면 하락 국면이 아니라 횡보(반등 중), 일봉 상승 중 4시간봉 종가가 20선 아래면 횡보(꺾이는 중). 반등 초입에 알트 롱이 BTC 역행으로 빠지던 문제 수정. 점수·금색·6체크·매매법·자동스캔·크롬 열기 무변경. paper_trades.json 그대로 두세요."
 }
