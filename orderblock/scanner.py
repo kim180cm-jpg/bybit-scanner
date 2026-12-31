@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.3"
+VERSION = "v2027.01.01.4"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -740,13 +740,13 @@ function drawChart(x){
   const cv=document.getElementById('chart'); if(!cv) return;
   const ctx=cv.getContext('2d'), W=cv.width, H=cv.height;
   const data=x.chart; if(!data.length) return;
-  let lo=Math.min(...data.map(c=>c[3]),x.stop,x.ob_low), hi=Math.max(...data.map(c=>c[2]),x.target,x.ob_high);
+  let lo=Math.min(...data.map(c=>c[3]),x.stop,x.ob_low,x.gap_low,x.entry), hi=Math.max(...data.map(c=>c[2]),x.target,x.ob_high,x.gap_high,x.entry);
   const pad=(hi-lo)*0.05||1; lo-=pad; hi+=pad;
   const Y=p=>H-(p-lo)/(hi-lo)*H;
   ctx.clearRect(0,0,W,H);
-  // 오더블록 구간(노랑), 갭(청록)
-  ctx.fillStyle='rgba(242,183,5,.35)'; ctx.fillRect(0,Y(x.ob_high),W,Y(x.ob_low)-Y(x.ob_high));
-  ctx.fillStyle='rgba(0,200,220,.30)'; ctx.fillRect(0,Y(x.gap_high),W,Y(x.gap_low)-Y(x.gap_high));
+  // 갭(청록) 띠는 캔들 아래에 옅게
+  ctx.fillStyle='rgba(0,200,220,.22)';
+  ctx.fillRect(0,Y(x.gap_high),W,Math.max(3,Y(x.gap_low)-Y(x.gap_high)));
   const bw=W/data.length;
   data.forEach((c,idx)=>{
     const up=c[4]>=c[1]; ctx.strokeStyle=up?'#2ecc71':'#e74c3c'; ctx.fillStyle=ctx.strokeStyle;
@@ -755,9 +755,30 @@ function drawChart(x){
     const y1=Y(Math.max(c[1],c[4])), y2=Y(Math.min(c[1],c[4]));
     ctx.fillRect(idx*bw+1,y1,Math.max(1,bw-2),Math.max(1,y2-y1));
   });
+  // 오더블록 구간(노란 띠): 구간이 얇아도 최소 10px 두께 보장, 캔들 위에 진하게 + 테두리 + 라벨
+  const obTop=Y(x.ob_high), obBot=Y(x.ob_low), obMid=(obTop+obBot)/2;
+  const obH=Math.max(10,obBot-obTop), obY=Math.min(H-obH,Math.max(0,obMid-obH/2));
+  ctx.fillStyle='rgba(250,204,21,.45)'; ctx.fillRect(0,obY,W,obH);
+  ctx.strokeStyle='#f59e0b'; ctx.lineWidth=2; ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(0,obY); ctx.lineTo(W,obY); ctx.moveTo(0,obY+obH); ctx.lineTo(W,obY+obH); ctx.stroke();
+  ctx.lineWidth=1;
+  ctx.font='bold 13px sans-serif';
+  const obLabel='오더블록 구간 '+fmt(x.ob_low)+' ~ '+fmt(x.ob_high);
+  const obLabelW=ctx.measureText(obLabel).width+12;
+  const obLabelY=obY>20?obY-6:obY+obH+16;
+  ctx.fillStyle='rgba(120,80,0,.85)'; ctx.fillRect(W-obLabelW-4,obLabelY-14,obLabelW,18);
+  ctx.fillStyle='#fde047'; ctx.fillText(obLabel,W-obLabelW+2,obLabelY);
+  // 갭 라벨
+  ctx.font='12px sans-serif'; ctx.fillStyle='#22d3ee';
+  const gapLabelY=Math.min(H-4,Math.max(14,Y(x.gap_high)-4));
+  ctx.fillText('갭(FVG) '+fmt(x.gap_low)+' ~ '+fmt(x.gap_high),8,gapLabelY);
+  const usedLabelY=[];
   const line=(p,color,label)=>{ctx.strokeStyle=color;ctx.setLineDash([6,4]);
     ctx.beginPath();ctx.moveTo(0,Y(p));ctx.lineTo(W,Y(p));ctx.stroke();ctx.setLineDash([]);
-    ctx.fillStyle=color;ctx.font='13px sans-serif';ctx.fillText(label+' '+fmt(p),8,Y(p)-4);};
+    let ly=Y(p)-4; if(ly<14) ly=Y(p)+16;
+    while(usedLabelY.some(u=>Math.abs(u-ly)<15)) ly+=15;
+    usedLabelY.push(ly);
+    ctx.fillStyle=color;ctx.font='13px sans-serif';ctx.fillText(label+' '+fmt(p),8,ly);};
   line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); line(x.target,'#51cf66','익절');
 }
 
