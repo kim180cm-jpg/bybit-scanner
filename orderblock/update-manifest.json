@@ -1,6 +1,6 @@
 {
-  "version": "v2027.01.01.3",
+  "version": "v2027.01.01.4",
   "scanner_url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/scanner.py",
-  "sha256": "6daf07cc905385864059ce0e57199efad11c83b43b31e1fb920b3a6f1237170e",
-  "notes": "종목 클릭 수정: 카드 전체를 누르면 분석이 펼쳐지고 펼쳐진 분석으로 화면이 이동합니다. 카드에 펼침/닫힘 표시 추가. 다른 규칙은 그대로입니다."
+  "sha256": "ac2c6777685ef8ba5ada774502639131423037b122d884deb068fb783f58ff06",
+  "notes": "차트 노란 띠 수정: 오더블록 구간 최소 두께 보장, 테두리선과 구간 라벨 추가, 갭 띠와 구분. 스캔 규칙은 그대로입니다."
 }
