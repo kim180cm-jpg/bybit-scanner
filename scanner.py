@@ -88,7 +88,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #     유지). 리스크 빠른 버튼 5%/10%. 전략 근거 등급표는 실전 항목만.
 #     가이드 삭제 기록 문장은 '제거한 모드' 한곳에만 둔다.
 API = "https://api.bybit.com"
-SCANNER_VERSION = "2026.12.24.45"
+SCANNER_VERSION = "2026.12.24.46"
 # 업데이트 매니페스트 주소(JSON). GitHub 공개 저장소 kim180cm-jpg/bybit-scanner의
 # raw 고정 주소라 만료되지 않는다. 새 버전 배포 절차(에이전트용): scanner.py 등
 # 파일을 저장소에 업로드하고, 버전·raw 주소·sha256을 담은 update-manifest.json을
@@ -561,10 +561,20 @@ def btc_direction(close, ema20, ema50):
     return "sideways"
 
 
-def btc_regime_kind(dir4h, dir1d):
+def btc_regime_kind(dir4h, dir1d, close4h=None, ema20_4h=None):
+    # 기본: 일봉 가중 2 + 4h 가중 1. 단, 반등/꺾임 초입을 놓치지 않게
+    # 4h 마감 종가가 4h EMA20 위/아래인지 추가로 본다 (2026-12-31 수정).
+    # 하락 국면인데 4h 종가가 EMA20 위면 반등 중이라 횡보로 내리고,
+    # 상승 국면인데 4h 종가가 EMA20 아래면 꺾이는 중이라 횡보로 내린다.
     score = lambda d: 1 if d == "up" else -1 if d == "down" else 0
     total = score(dir1d) * 2 + score(dir4h)
-    return "up" if total >= 2 else "down" if total <= -2 else "sideways"
+    kind = "up" if total >= 2 else "down" if total <= -2 else "sideways"
+    if close4h is not None and ema20_4h is not None:
+        if kind == "down" and close4h > ema20_4h:
+            return "sideways"
+        if kind == "up" and close4h < ema20_4h:
+            return "sideways"
+    return kind
 
 
 def btc_alignment(direction, kind):
@@ -582,19 +592,36 @@ def direction_of_candles(candles):
     return btc_direction(candles[-1]["close"], e20[-1], e50[-1])
 
 
+def close_above_ema20(candles):
+    """마지막 마감 종가가 EMA20 위인지 (국면 반등/꺾임 판정·배너 표시용)."""
+    if len(candles) < 55:
+        return None
+    closes = [c["close"] for c in candles]
+    e20 = ema_series(closes, 20)
+    return candles[-1]["close"] > e20[-1], candles[-1]["close"], e20[-1]
+
+
 def judge_btc_regime(c4h, c1d, price, change24h_pct):
-    # 국면 판정: 일봉 가중 2 + 4h 가중 1, EMA20/50 배열 기준 (변경 금지).
+    # 국면 판정: 일봉 가중 2 + 4h 가중 1, EMA20/50 배열 기준.
+    # 여기에 4h 마감 종가가 EMA20 위/아래인지를 더해, 일봉 하락 중
+    # 4h가 20선 위로 올라선 반등 초입은 하락 국면이 아니라 횡보
+    # (반등 중)로, 일봉 상승 중 4h가 20선 아래로 밀린 꺾임 초입은
+    # 상승 국면이 아니라 횡보(꺾이는 중)로 본다 (2026-12-31 수정).
     # 배너 차트 데이터(chart/chart1d)는 run_scan에서 표시 전용으로 붙인다.
     dir4h = direction_of_candles(c4h)
     dir1d = direction_of_candles(c1d)
-    if not dir4h or not dir1d or not price > 0:
+    above = close_above_ema20(c4h)
+    if not dir4h or not dir1d or not price > 0 or above is None:
         return None
+    above_ema20, close4h, ema20_4h = above
     return {
-        "kind": btc_regime_kind(dir4h, dir1d),
+        "kind": btc_regime_kind(dir4h, dir1d, close4h, ema20_4h),
         "price": price,
         "change24h": change24h_pct,
         "dir4h": dir4h,
         "dir1d": dir1d,
+        # 선택 필드: 옛 저장 스캔에는 없어도 화면이 깨지지 않는다.
+        "close4hAboveEma20": above_ema20,
         "judgedAt": iso_now(),
     }
 
@@ -2457,7 +2484,9 @@ def run_backtest(params, on_progress):
             return "sideways"
         dir4h = btc_direction(btc_candles[i4]["close"], btc4h_e20[i4], btc4h_e50[i4])
         dir1d = btc_direction(btc_daily[i1]["close"], btc1d_e20[i1], btc1d_e50[i1])
-        return btc_regime_kind(dir4h, dir1d)
+        # 실전과 같은 반등/꺾임 규칙: 그 시점 4h 종가와 EMA20만 쓴다.
+        return btc_regime_kind(dir4h, dir1d,
+                               btc_candles[i4]["close"], btc4h_e20[i4])
 
     master = max(valid, key=lambda s: len(s["candles"]))
     timeline = [c["start"] for c in master["candles"]
@@ -4032,7 +4061,7 @@ function guideHtml(){return `<details class="guide"><summary>매매법과 종목
 <h2>4. BTC 시장 필터 보는 법</h2>
 <p>알트 신호가 아무리 좋아도 비트코인이 무너지면 같이 무너지는 경우가 많습니다. 스캔할 때 BTC 국면을 함께 판정해 카드마다 시장과 같은 방향인지 반대인지 표시합니다. <b style="color:var(--text)">기존 추세 점수는 바꾸지 않습니다.</b></p>
 <ul>
-<li><b style="color:var(--text)">판정 기준</b> — BTC 4시간봉과 일봉 마감봉 종가와 EMA20/50 정렬. 국면은 일봉 가중 2 + 4h 가중 1 합산이 2 이상이면 ${hl('var(--long)','상승 국면')}, −2 이하면 ${hl('var(--short)','하락 국면')}, 그 외는 ${hl('var(--warn)','횡보 국면')}입니다.</li>
+<li><b style="color:var(--text)">판정 기준</b> — BTC 4시간봉과 일봉 마감봉 종가와 EMA20/50 정렬. 국면은 일봉 가중 2 + 4h 가중 1 합산이 2 이상이면 ${hl('var(--long)','상승 국면')}, −2 이하면 ${hl('var(--short)','하락 국면')}, 그 외는 ${hl('var(--warn)','횡보 국면')}입니다. 여기에 한 가지를 더 봅니다. <b style="color:var(--text)">일봉이 하락이어도 4시간봉 종가가 20선(EMA20) 위로 올라서면 하락 국면이 아니라 횡보·반등 중</b>으로 보고, 반대로 일봉이 상승이어도 4시간봉 종가가 20선 아래로 밀리면 상승 국면이 아니라 횡보·꺾이는 중으로 봅니다 (2026-12-31 수정). 그래서 반등 초입에 알트 롱이 BTC 역행으로 찍히지 않습니다. 이 국면 기준이 바뀌어, 옛 국면 기준으로 잰 수치(아래 역행 기대값 등)는 <b style="color:var(--text)">재검증 필요</b>입니다.</li>
 <li><b style="color:var(--text)">상단 배너 읽는 법</b> — 한 줄 결론 아래에 일봉 최근 60일과 4시간봉 최근 80봉 미니 차트(캔들 + EMA20/50/200, 마감 종가 점선)가 항상 펼쳐져 보입니다. 진입·손절선은 BTC에는 없습니다.</li>
 <li><b style="color:var(--text)">순행과 역행</b> — 상승 국면의 롱, 하락 국면의 숏은 ${hl('var(--long)','BTC 순행')}(초록). BTC와 방향이 반대면 카드 왼쪽에 <b style="color:var(--short)">빨간 띠</b>와 <span style="color:#fff;background:var(--short);border-radius:4px;padding:1px 6px;font-weight:700">⚠ BTC 역행</span> 빨간 배지가 붙습니다. BTC가 횡보면 ${hl('var(--dim)','BTC 횡보')}(회색)입니다. 역행 기대값은 365일 상위 20종목에서 −0.053R로 나빴지만 상위 30종목에서는 −0.004R로 약해서, 역행이라고 무조건 제외할 근거까지는 아직 없습니다. 수량을 줄이거나 제외를 고려하는 경고로 보세요.</li>
 <li><b style="color:var(--text)">운용 안내</b> — 역행 신호는 <b style="color:var(--text)">수량을 줄이거나 제외를 고려</b>하는 근거로 쓰세요. 역행 제외 효과는 백테스트의 BTC 국면 분해로 확인하세요.</li></ul>
@@ -4129,10 +4158,12 @@ function btcBannerHtml(){const r=scan.btcRegime;
  const judged=new Date(r.judgedAt).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
  const dirC=d=>d==='up'?'var(--long)':d==='down'?'var(--short)':'var(--warn)';
  let summary='';
- if(r.kind==='up')summary=r.dir4h==='up'?'BTC 상승 국면 · 일봉·4시간봉 모두 상승 — 알트 롱 우호적, 숏은 역행 주의':'BTC 상승 국면 · 일봉 상승, 4시간봉은 약함 — 롱 우호적이나 단기 흔들림 주의, 숏 조심';
- else if(r.kind==='down')summary=r.dir4h==='down'?'BTC 하락 국면 · 일봉·4시간봉 모두 하락 — 알트 숏 우호적, 롱은 역행 주의':'BTC 하락 국면 · 일봉 하락, 4시간봉은 반등 중 — 숏 우호적이나 반등 주의, 롱 조심';
- else if(r.dir1d==='down'&&r.dir4h==='up')summary='BTC 횡보 국면 · 일봉 하락, 4시간봉 반등 중 — 알트 롱은 조심, 숏도 반등 주의';
- else if(r.dir1d==='up'&&r.dir4h==='down')summary='BTC 횡보 국면 · 일봉 상승, 4시간봉 꺾이는 중 — 알트 롱 가능하나 단기 하락 주의';
+ if(r.kind==='up')summary=r.dir4h==='up'?'BTC 상승 국면 · 일봉·4시간봉 모두 상승 — 알트 롱 우호적, 숏은 역행 주의':'BTC 상승 국면 · 일봉 상승, 4시간봉 종가는 20선 위 — 롱 우호적이나 단기 흔들림 주의, 숏 조심';
+ else if(r.kind==='down')summary=r.dir4h==='down'?'BTC 하락 국면 · 일봉·4시간봉 모두 하락 — 알트 숏 우호적, 롱은 역행 주의':'BTC 하락 국면 · 일봉 하락, 4시간봉 종가도 20선 아래 — 알트 숏 우호적, 롱은 역행 주의';
+ else if(r.dir1d==='down'&&(r.dir4h==='up'||r.close4hAboveEma20===true))summary='BTC 횡보 국면 · 일봉 하락, 4시간봉 반등 중 — 알트 롱은 조심, 숏도 반등 주의';
+ else if(r.dir1d==='up'&&(r.dir4h==='down'||r.close4hAboveEma20===false))summary='BTC 횡보 국면 · 일봉 상승, 4시간봉 꺾이는 중 — 알트 롱 가능하나 단기 하락 주의';
+ else if(r.dir4h==='up')summary='BTC 횡보 국면 · 일봉 방향 약함, 4시간봉 상승 중 — 알트 롱 가능하나 일봉 확인 전이라 조심, 숏은 반등 주의';
+ else if(r.dir4h==='down')summary='BTC 횡보 국면 · 일봉 방향 약함, 4시간봉 하락 중 — 알트 숏 가능하나 일봉 확인 전이라 조심, 롱은 하락 주의';
  else if(r.dir1d==='down')summary='BTC 횡보 국면 · 일봉 하락, 4시간봉 방향 약함 — 알트 롱은 조심';
  else if(r.dir1d==='up')summary='BTC 횡보 국면 · 일봉 상승, 4시간봉 방향 약함 — 알트 숏은 조심';
  else summary='BTC 횡보 국면 · 방향 약함 — 알트 롱·숏 모두 가능, 점수와 손절폭으로 판단';
