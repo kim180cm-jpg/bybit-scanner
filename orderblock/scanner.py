@@ -1,0 +1,934 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+오더블록 독립 검색기 (PC 버전)
+- 일봉으로 방향, 4시간봉 오더블록 구간, 1시간봉 진입 확인
+- 후보를 찾아주는 도구입니다. 수익을 보장하지 않습니다.
+- 바이비트 공개 데이터만 읽습니다. 계좌 정보는 다루지 않습니다.
+"""
+import hashlib
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+VERSION = "v2027.01.01.1"
+APP_NAME = "오더블록 검색기"
+BASE_DIR = Path(__file__).resolve().parent
+RECORDS_FILE = BASE_DIR / "records.json"
+MANIFEST_URL = "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/update-manifest.json"
+BYBIT = "https://api.bybit.com"
+MIN_TURNOVER_USD = 3_000_000  # 24시간 거래대금 300만 달러 이상
+MIN_RR = 3.0
+RISK_KRW = 15_000  # 하루 한 번, 리스크 10% 기준 손절 손실
+PORT_START = 18766
+
+# ---------------- 기본 계산 ----------------
+
+def calc_usdt(krw, rate):
+    """원화를 USDT로 바꾼다. 예: 80,000원 / 1,400 = 57.14 USDT"""
+    if not rate:
+        return 0.0
+    return krw / rate
+
+
+def liquidation_price(entry, leverage, direction):
+    """청산가 근사값. 유지증거금 0.5%를 가정한 참고 숫자다."""
+    if entry <= 0 or leverage <= 0:
+        return 0.0
+    mmr = 0.005
+    if direction == "long":
+        return entry * (1 - 1.0 / leverage + mmr)
+    return entry * (1 + 1.0 / leverage - mmr)
+
+
+def ema(values, period):
+    if not values:
+        return []
+    k = 2.0 / (period + 1)
+    out = [values[0]]
+    for v in values[1:]:
+        out.append(v * k + out[-1] * (1 - k))
+    return out
+
+
+def atr_series(candles, period=14):
+    out = [0.0] * len(candles)
+    trs = []
+    for i, c in enumerate(candles):
+        if i == 0:
+            tr = c["h"] - c["l"]
+        else:
+            pc = candles[i - 1]["c"]
+            tr = max(c["h"] - c["l"], abs(c["h"] - pc), abs(c["l"] - pc))
+        trs.append(tr)
+        if i >= period - 1:
+            out[i] = sum(trs[i - period + 1:i + 1]) / period
+        elif i > 0:
+            out[i] = sum(trs[:i + 1]) / (i + 1)
+        else:
+            out[i] = tr
+    return out
+
+
+def daily_direction(candles):
+    """일봉 방향: 종가가 20일선 위 + 20일선 상승 = 상승, 반대 = 하락, 그 외 횡보."""
+    if len(candles) < 25:
+        return "sideways"
+    closes = [c["c"] for c in candles]
+    line = ema(closes, 20)
+    last, prev = closes[-1], line[-1]
+    slope = line[-1] - line[-6] if len(line) >= 6 else 0
+    if last > prev and slope > 0:
+        return "up"
+    if last < prev and slope < 0:
+        return "down"
+    return "sideways"
+
+
+# ---------------- 오더블록 탐지 ----------------
+
+def find_fvg(candles, start, end, direction):
+    """구간 start~end 안에서 갭(FVG)을 찾는다. (갭 아래, 갭 위) 또는 None."""
+    for j in range(max(1, start), min(end, len(candles) - 1)):
+        if direction == "long" and candles[j + 1]["l"] > candles[j - 1]["h"]:
+            return (candles[j - 1]["h"], candles[j + 1]["l"])
+        if direction == "short" and candles[j + 1]["h"] < candles[j - 1]["l"]:
+            return (candles[j + 1]["h"], candles[j - 1]["l"])
+    return None
+
+
+def detect_order_blocks(candles):
+    """
+    4시간봉 오더블록 탐지.
+    조건: 강하게 움직이기 직전 마지막 반대 캔들(몸통 구간)
+          + 갭(FVG) 존재 + 구조 돌파(BOS/CHoCH) 확인
+          + 강한 움직임(3봉 안에 1.5 x ATR 이상 이동)
+    반환: 구간 목록 (터치 여부는 classify_zone에서 따로 판정)
+    """
+    zones = []
+    if len(candles) < 30:
+        return zones
+    atrs = atr_series(candles)
+    n = len(candles)
+    for i in range(10, n - 4):
+        c = candles[i]
+        a = atrs[i]
+        if a <= 0:
+            continue
+        window = candles[i + 1:i + 4]  # 강한 움직임 3봉
+        # ---- 롱 오더블록: 하락 캔들 뒤 강한 상승 ----
+        if c["c"] < c["o"]:
+            ob_high, ob_low = c["o"], c["c"]  # 몸통 구간
+            prior_high = max(x["h"] for x in candles[i - 10:i])
+            max_close = max(x["c"] for x in window)
+            displacement = max_close - ob_low
+            bos = max_close > prior_high  # 구조 돌파
+            gap = find_fvg(candles, i + 1, i + 2, "long")
+            strong_body = any(x["c"] > x["o"] and (x["c"] - x["o"]) >= 0.8 * a for x in window)
+            if bos and gap and displacement >= 1.5 * a and strong_body:
+                zones.append({
+                    "direction": "long", "index": i, "time": c["t"],
+                    "ob_high": ob_high, "ob_low": ob_low,
+                    "gap_low": gap[0], "gap_high": gap[1],
+                    "atr": a, "displacement_atr": displacement / a,
+                    "bos_margin_atr": (max_close - prior_high) / a,
+                    "gap_atr": (gap[1] - gap[0]) / a,
+                    "formation_end": i + 3,
+                })
+        # ---- 숏 오더블록: 상승 캔들 뒤 강한 하락 ----
+        if c["c"] > c["o"]:
+            ob_high, ob_low = c["c"], c["o"]
+            prior_low = min(x["l"] for x in candles[i - 10:i])
+            min_close = min(x["c"] for x in window)
+            displacement = ob_high - min_close
+            bos = min_close < prior_low
+            gap = find_fvg(candles, i + 1, i + 2, "short")
+            strong_body = any(x["c"] < x["o"] and (x["o"] - x["c"]) >= 0.8 * a for x in window)
+            if bos and gap and displacement >= 1.5 * a and strong_body:
+                zones.append({
+                    "direction": "short", "index": i, "time": c["t"],
+                    "ob_high": ob_high, "ob_low": ob_low,
+                    "gap_low": gap[0], "gap_high": gap[1],
+                    "atr": a, "displacement_atr": displacement / a,
+                    "bos_margin_atr": (prior_low - min_close) / a,
+                    "gap_atr": (gap[1] - gap[0]) / a,
+                    "formation_end": i + 3,
+                })
+    # 같은 방향에서 구간이 겹치면 더 최근 것만 남긴다
+    zones.sort(key=lambda z: z["index"], reverse=True)
+    kept = []
+    for z in zones:
+        overlap = False
+        for k in kept:
+            if k["direction"] == z["direction"] and not (z["ob_high"] < k["ob_low"] or z["ob_low"] > k["ob_high"]):
+                overlap = True
+                break
+        if not overlap:
+            kept.append(z)
+    return kept
+
+
+def classify_zone(zone, candles4h, candles1h):
+    """
+    구간 상태 판정.
+    - waiting: 아직 한 번도 터치 안 함 (꼬리 터치도 터치로 본다)
+    - triggered: 최근에 구간을 터치했고, 1시간봉이 구간 위(롱)/아래(숏)에서 마감
+                 -> 다음 1시간봉 시가 진입 신호
+    - used: 예전에 터치했거나 구간이 깨짐 -> 제외
+    """
+    start = zone["formation_end"] + 1
+    first_touch = None
+    for idx in range(start, len(candles4h)):
+        c = candles4h[idx]
+        if zone["direction"] == "long":
+            if c["c"] < zone["ob_low"]:
+                return "used"  # 구간 아래로 마감 = 깨짐
+            if c["l"] <= zone["ob_high"]:
+                first_touch = idx
+                break
+        else:
+            if c["c"] > zone["ob_high"]:
+                return "used"
+            if c["h"] >= zone["ob_low"]:
+                first_touch = idx
+                break
+    if first_touch is None:
+        return "waiting"
+    # 터치한 4시간봉이 마지막 봉이 아니면 이미 지난 터치로 본다
+    if first_touch < len(candles4h) - 1:
+        return "used"
+    # 마지막 4시간봉에서 처음 터치: 1시간봉 마감 확인
+    if not candles1h:
+        return "used"
+    last1h = candles1h[-1]
+    touched_1h = any(
+        (x["l"] <= zone["ob_high"] if zone["direction"] == "long" else x["h"] >= zone["ob_low"])
+        for x in candles1h[-6:]
+    )
+    if not touched_1h:
+        return "used"
+    if zone["direction"] == "long" and last1h["c"] > zone["ob_high"]:
+        return "triggered"
+    if zone["direction"] == "short" and last1h["c"] < zone["ob_low"]:
+        return "triggered"
+    return "used"
+
+
+def pivot_levels(candles, kind):
+    """고점/저점 피벗(양쪽 2봉보다 높거나 낮은 자리) 목록."""
+    out = []
+    for i in range(2, len(candles) - 2):
+        c = candles[i]
+        if kind == "high" and c["h"] == max(x["h"] for x in candles[i - 2:i + 3]):
+            out.append((c["h"], c["t"]))
+        if kind == "low" and c["l"] == min(x["l"] for x in candles[i - 2:i + 3]):
+            out.append((c["l"], c["t"]))
+    return out
+
+
+def opposite_liquidity(candles, direction, entry):
+    """익절 자리: 반대쪽 유동성 = 다음 고점(롱)/다음 저점(숏)."""
+    if direction == "long":
+        cands = [p for p, _ in pivot_levels(candles, "high") if p > entry * 1.001]
+        if cands:
+            return min(cands)
+        recent_max = max(x["h"] for x in candles[-100:])
+        return recent_max if recent_max > entry else None
+    cands = [p for p, _ in pivot_levels(candles, "low") if p < entry * 0.999]
+    if cands:
+        return max(cands)
+    recent_min = min(x["l"] for x in candles[-100:])
+    return recent_min if recent_min < entry else None
+
+
+def strong_sr_list(daily, h4, price):
+    """강한 지지·저항 목록: 가격, 형성 타임프레임, 터치 횟수, 거리%."""
+    raw = []
+    for p, _ in pivot_levels(daily, "high") + pivot_levels(daily, "low"):
+        raw.append((p, "일봉"))
+    for p, _ in pivot_levels(h4, "high") + pivot_levels(h4, "low"):
+        raw.append((p, "4시간봉"))
+    # 0.5% 이내로 가까운 가격은 하나로 묶고 터치 횟수로 센다
+    clusters = []
+    for p, tf in sorted(raw):
+        found = None
+        for cl in clusters:
+            if abs(p - cl["price"]) / cl["price"] <= 0.005:
+                found = cl
+                break
+        if found:
+            found["touches"] += 1
+            if tf == "일봉":
+                found["tf"] = "일봉"
+        else:
+            clusters.append({"price": p, "tf": tf, "touches": 1})
+    for cl in clusters:
+        cl["kind"] = "저항" if cl["price"] > price else "지지"
+        cl["dist_pct"] = (cl["price"] - price) / price * 100 if price else 0
+    clusters.sort(key=lambda cl: abs(cl["dist_pct"]))
+    return clusters[:6]
+
+
+def grade_zone(zone, rr, daily_dir, age_bars):
+    """
+    등급 기준 (8점 만점, 설명서에 명시):
+    강한 움직임 2.5ATR 이상 2점 / 1.8ATR 이상 1점
+    갭 크기 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점
+    일봉 방향 일치 2점 (횡보면 1점), 신선도 30봉 이내 1점, 손익비 4 이상 1점
+    S등급 7점 이상, A등급 5~6점, 그 아래는 표시하지 않음
+    """
+    score = 0
+    if zone["displacement_atr"] >= 2.5:
+        score += 2
+    elif zone["displacement_atr"] >= 1.8:
+        score += 1
+    if zone["gap_atr"] >= 0.3:
+        score += 1
+    if zone["bos_margin_atr"] >= 0.5:
+        score += 1
+    want = "up" if zone["direction"] == "long" else "down"
+    if daily_dir == want:
+        score += 2
+    elif daily_dir == "sideways":
+        score += 1
+    if age_bars <= 30:
+        score += 1
+    if rr >= 4:
+        score += 1
+    grade = "S" if score >= 7 else ("A" if score >= 5 else None)
+    return grade, score
+
+
+def plan_trade(zone, candles4h, current_price, state):
+    """진입/손절/익절/손익비 계산. 손익비 3:1 미만이면 None."""
+    a = zone["atr"]
+    if zone["direction"] == "long":
+        entry = current_price if state == "triggered" else zone["ob_high"]
+        stop = zone["ob_low"] - 0.1 * a
+        # 익절 자리는 현재가보다 위에 있는 다음 고점이어야 한다
+        target = opposite_liquidity(candles4h, "long", max(entry, current_price))
+        if not target or entry <= stop:
+            return None
+        rr = (target - entry) / (entry - stop)
+    else:
+        entry = current_price if state == "triggered" else zone["ob_low"]
+        stop = zone["ob_high"] + 0.1 * a
+        target = opposite_liquidity(candles4h, "short", min(entry, current_price))
+        if not target or stop <= entry:
+            return None
+        rr = (entry - target) / (stop - entry)
+    if rr < MIN_RR:
+        return None
+    return {"entry": entry, "stop": stop, "target": target, "rr": rr}
+
+
+# ---------------- 바이비트 데이터 ----------------
+
+def http_get_json(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": "orderblock-scanner/" + VERSION})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_tickers():
+    data = http_get_json(BYBIT + "/v5/market/tickers?category=linear")
+    return data["result"]["list"]
+
+
+INTERVAL_MS = {"60": 3600_000, "240": 4 * 3600_000, "D": 24 * 3600_000}
+
+
+def fetch_klines(symbol, interval, limit=200):
+    q = urllib.parse.urlencode({
+        "category": "linear", "symbol": symbol, "interval": interval, "limit": limit,
+    })
+    data = http_get_json(BYBIT + "/v5/market/kline?" + q)
+    rows = data["result"]["list"]
+    candles = []
+    for r in rows:
+        candles.append({
+            "t": int(r[0]), "o": float(r[1]), "h": float(r[2]),
+            "l": float(r[3]), "c": float(r[4]), "v": float(r[5]),
+        })
+    candles.sort(key=lambda x: x["t"])
+    # 아직 마감 안 된 마지막 봉은 뺀다
+    now_ms = int(time.time() * 1000)
+    step = INTERVAL_MS.get(interval, 0)
+    if candles and step and candles[-1]["t"] + step > now_ms:
+        candles = candles[:-1]
+    return candles
+
+
+def fetch_usdt_krw():
+    """업비트 KRW-USDT 현재가를 환율로 쓴다. 실패하면 1,400으로 시작."""
+    try:
+        data = http_get_json("https://api.upbit.com/v1/ticker?markets=KRW-USDT", timeout=8)
+        return float(data[0]["trade_price"])
+    except Exception:
+        return 1400.0
+
+
+# ---------------- 스캔 ----------------
+
+_scan_cache = {"time": 0, "data": None}
+_scan_lock = threading.Lock()
+
+
+def scan_symbol(symbol, price, btc_dir):
+    """종목 하나 검사. (후보 목록, 단계 도달 여부) 반환."""
+    stages = {"ob": False, "untouched": False, "direction": False, "rr": False, "grade": False}
+    h4 = fetch_klines(symbol, "240", 200)
+    if len(h4) < 40:
+        return [], stages
+    zones = detect_order_blocks(h4)
+    if not zones:
+        return [], stages
+    stages["ob"] = True
+    daily = fetch_klines(symbol, "D", 90)
+    ddir = daily_direction(daily)
+    h1 = None
+    out = []
+    for zone in zones[:4]:
+        # 비트 방향 차단: 비트 하락이면 롱 차단, 비트 상승이면 숏 차단
+        if btc_dir == "down" and zone["direction"] == "long":
+            continue
+        if btc_dir == "up" and zone["direction"] == "short":
+            continue
+        # 일봉 방향과 반대면 제외 (횡보면 양쪽 허용)
+        if ddir == "up" and zone["direction"] == "short":
+            continue
+        if ddir == "down" and zone["direction"] == "long":
+            continue
+        stages["direction"] = True
+        if h1 is None:
+            h1 = fetch_klines(symbol, "60", 80)
+        state = classify_zone(zone, h4, h1)
+        if state == "used":
+            continue
+        stages["untouched"] = True
+        plan = plan_trade(zone, h4, price, state)
+        if not plan:
+            continue
+        stages["rr"] = True
+        age = len(h4) - 1 - zone["index"]
+        grade, score = grade_zone(zone, plan["rr"], ddir, age)
+        if not grade:
+            continue
+        stages["grade"] = True
+        edge = zone["ob_high"] if zone["direction"] == "long" else zone["ob_low"]
+        dist_pct = (edge - price) / price * 100 if price else 0
+        out.append({
+            "symbol": symbol, "price": price, "direction": zone["direction"],
+            "state": state, "grade": grade, "score": score,
+            "ob_high": zone["ob_high"], "ob_low": zone["ob_low"],
+            "gap_low": zone["gap_low"], "gap_high": zone["gap_high"],
+            "formed_time": zone["time"], "formed_tf": "4시간봉",
+            "entry": plan["entry"], "stop": plan["stop"],
+            "target": plan["target"], "rr": round(plan["rr"], 2),
+            "dist_pct": round(dist_pct, 2), "daily_dir": ddir,
+            "sr": strong_sr_list(daily, h4, price),
+            "chart": [[c["t"], c["o"], c["h"], c["l"], c["c"]] for c in h4[-80:]],
+        })
+    return out, stages
+
+
+def run_scan():
+    started = time.time()
+    tickers = fetch_tickers()
+    total = len(tickers)
+    liquid = []
+    for t in tickers:
+        sym = t.get("symbol", "")
+        if not sym.endswith("USDT") or sym == "BTCUSDT":
+            continue
+        try:
+            turnover = float(t.get("turnover24h") or 0)
+            price = float(t.get("lastPrice") or 0)
+        except ValueError:
+            continue
+        if turnover >= MIN_TURNOVER_USD and price > 0:
+            liquid.append((sym, price, turnover))
+    liquid.sort(key=lambda x: -x[2])
+
+    btc_daily = fetch_klines("BTCUSDT", "D", 90)
+    btc_dir = daily_direction(btc_daily)
+    btc_price = btc_daily[-1]["c"] if btc_daily else 0
+
+    counts = {"total": total, "liquid": len(liquid), "checked": 0,
+              "ob": 0, "direction": 0, "untouched": 0, "rr": 0, "grade": 0,
+              "errors": 0}
+    candidates = []
+    # 요청을 나눠 보낸다: 20종목씩 묶어 처리하고 잠깐 쉰다
+    for i in range(0, len(liquid), 20):
+        batch = liquid[i:i + 20]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = {pool.submit(scan_symbol, s, p, btc_dir): s for s, p, _ in batch}
+            for fut in as_completed(futures):
+                counts["checked"] += 1
+                try:
+                    found, stages = fut.result()
+                except Exception:
+                    counts["errors"] += 1
+                    continue
+                for key in ("ob", "direction", "untouched", "rr", "grade"):
+                    if stages.get(key):
+                        counts[key] += 1
+                candidates.extend(found)
+        if i + 20 < len(liquid):
+            time.sleep(0.3)
+
+    # 같은 종목은 등급 높은 것 하나만
+    best = {}
+    for c in candidates:
+        cur = best.get(c["symbol"])
+        if cur is None or (c["grade"], c["score"]) > (cur["grade"], cur["score"]):
+            best[c["symbol"]] = c
+    result = sorted(best.values(),
+                    key=lambda c: (0 if c["state"] == "triggered" else 1,
+                                   0 if c["grade"] == "S" else 1,
+                                   abs(c["dist_pct"])))
+    return {
+        "version": VERSION,
+        "scanned_at": int(time.time() * 1000),
+        "elapsed_sec": round(time.time() - started, 1),
+        "btc_dir": btc_dir, "btc_price": btc_price,
+        "min_turnover_usd": MIN_TURNOVER_USD,
+        "counts": counts,
+        "candidates": result,
+        "usdt_krw": fetch_usdt_krw(),
+    }
+
+
+# ---------------- 진입 기록 ----------------
+
+def load_records():
+    try:
+        return json.loads(RECORDS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def save_records(records):
+    RECORDS_FILE.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ---------------- 업데이트 ----------------
+
+def check_update():
+    manifest = http_get_json(MANIFEST_URL + "?t=" + str(int(time.time())), timeout=15)
+    remote_version = manifest.get("version", "")
+    return {
+        "current": VERSION, "latest": remote_version,
+        "has_update": bool(remote_version) and remote_version != VERSION,
+        "notes": manifest.get("notes", ""),
+        "manifest": manifest,
+    }
+
+
+def apply_update():
+    info = check_update()
+    if not info["has_update"]:
+        return {"ok": False, "message": "이미 최신 버전입니다."}
+    manifest = info["manifest"]
+    url = manifest["scanner_url"]
+    req = urllib.request.Request(url, headers={"User-Agent": "orderblock-scanner/" + VERSION})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        content = resp.read()
+    digest = hashlib.sha256(content).hexdigest()
+    if digest != manifest.get("sha256"):
+        return {"ok": False, "message": "받은 파일이 원본과 달라서 업데이트를 멈췄습니다. 다시 시도해 주세요."}
+    target = Path(__file__).resolve()
+    backup = target.with_suffix(".py.bak")
+    shutil.copyfile(target, backup)
+    target.write_bytes(content)
+    return {"ok": True, "message": "업데이트 완료. 검은 창을 닫고 run.bat을 다시 실행해 주세요."}
+
+
+# ---------------- 화면 ----------------
+
+PAGE = r"""<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>오더블록 검색기</title>
+<style>
+body{font-family:'Malgun Gothic',sans-serif;background:#f4f6f8;color:#17202a;margin:0;padding:16px}
+h1{font-size:22px;margin:0 0 4px}
+.sub{color:#5b6b7a;font-size:13px;margin-bottom:12px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+button{background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer}
+button.gray{background:#e8edf2;color:#17202a}
+button:disabled{opacity:.5}
+.btc{font-size:20px;font-weight:800;padding:12px 16px;border-radius:12px;background:#fff;margin-bottom:12px}
+.btc.up{color:#0a7d33}.btc.down{color:#c62828}.btc.sideways{color:#8a6d00}
+.meta{background:#fff;border-radius:12px;padding:12px 16px;font-size:13px;line-height:1.7;margin-bottom:12px}
+.cards{display:flex;gap:12px;overflow-x:auto;padding-bottom:10px}
+.card{min-width:230px;background:#fff;border-radius:14px;padding:14px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.card.S{border:3px solid #f2b705}.card.A{border:3px solid #9db8d2}
+.sym{font-size:19px;font-weight:800;cursor:pointer;color:#1f6feb}
+.grade{font-weight:800}
+.long{color:#0a7d33;font-weight:800}.short{color:#c62828;font-weight:800}
+.trig{background:#fff3cd;border-radius:8px;padding:6px 8px;font-size:13px;font-weight:700;margin:8px 0}
+.detail{display:none;background:#fff;border-radius:14px;padding:16px;margin:12px 0;line-height:1.8;font-size:14px}
+.detail.open{display:block}
+table{border-collapse:collapse}td,th{border:1px solid #dde3ea;padding:4px 10px;font-size:13px}
+input,select{padding:7px;border:1px solid #c9d3dd;border-radius:8px;font-size:14px}
+.manual{background:#fff;border-radius:12px;padding:14px 18px;line-height:1.8;font-size:14px;margin-top:16px}
+canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:10px}
+.err{background:#fdecea;color:#8b1a1a;border-radius:12px;padding:14px;line-height:1.7}
+</style></head><body>
+<h1>오더블록 검색기 <span style="font-size:13px;color:#5b6b7a">__VERSION__</span></h1>
+<div class="sub">일봉으로 방향, 4시간봉 오더블록 구간, 1시간봉 진입 확인. 후보를 찾아주는 도구이며 수익을 보장하지 않습니다.</div>
+<div class="bar">
+  <button id="scanBtn" onclick="scan(true)">지금 스캔</button>
+  <button class="gray" onclick="checkUpdate()">업데이트 확인</button>
+  <span id="status">첫 스캔을 자동으로 시작합니다…</span>
+</div>
+<div id="btc" class="btc">비트코인 방향 확인 중…</div>
+<div id="meta" class="meta">검사 기준: 24시간 거래대금 300만 달러 이상 종목만 검사합니다.</div>
+<div id="cards" class="cards"></div>
+<div id="detail"></div>
+
+<div class="manual">
+<h3>설명서 (규칙과 숫자 기준)</h3>
+<ul>
+<li><b>시간봉:</b> 일봉으로 방향을 정하고, 4시간봉에서 오더블록 구간을 찾고, 진입은 1시간봉 마감으로 확인합니다.</li>
+<li><b>오더블록 구간:</b> 강하게 움직이기 직전 마지막 반대 캔들의 몸통 구간입니다. 강한 움직임은 3봉 안에 1.5×ATR 이상 이동, 몸통 0.8×ATR 이상인 캔들 포함으로 정했습니다.</li>
+<li><b>갭(FVG):</b> 강한 움직임 안에 갭이 있어야 합니다. 갭이 없으면 후보에서 뺍니다.</li>
+<li><b>구조 돌파(BOS/CHoCH):</b> 강한 움직임이 직전 10봉 고점(롱)/저점(숏)을 종가로 넘어야 합니다.</li>
+<li><b>미사용 구간만:</b> 구간을 한 번이라도 터치했으면(꼬리 터치 포함) 이미 사용된 구간으로 보고 제외합니다. 단, 방금 터치하고 1시간봉이 구간 위(롱)/아래(숏)에서 마감한 경우는 진입 신호로 표시합니다.</li>
+<li><b>진입:</b> 구간 터치 후 1시간봉이 구간 위(롱)/아래(숏)에서 마감하면 다음 1시간봉 시가가 진입 신호입니다.</li>
+<li><b>비트 차단:</b> 비트 하락이면 롱을 막고, 비트 상승이면 숏을 막습니다. 비트 방향은 일봉 종가와 20일선으로 정합니다.</li>
+<li><b>손익비:</b> 익절은 반대쪽 유동성(다음 고점/저점), 손절은 구간 반대편 밖(0.1×ATR 여유). 손익비 3:1 미만은 제외합니다.</li>
+<li><b>유동성:</b> 24시간 거래대금 300만 달러 이상 종목만 검사합니다.</li>
+<li><b>등급 (8점 만점):</b> 강한 움직임 2.5ATR 이상 2점(1.8ATR 이상 1점), 갭 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점, 일봉 방향 일치 2점(횡보 1점), 구간 나이 30봉 이내 1점, 손익비 4 이상 1점. <b>S등급 7점 이상, A등급 5~6점</b>만 가로로 나열합니다.</li>
+<li><b>리스크:</b> 하루 한 번, 리스크 10% 기준. 손절 손실 15,000원을 기준으로 수량을 계산합니다.</li>
+<li><b>주의:</b> 영상에서 본 오더블록 주장은 아직 검증되지 않았습니다. 이 검색기는 조건에 맞는 후보를 찾아주는 역할만 합니다. 최종 판단은 직접 차트를 보고 하세요. 수익을 보장하지 않습니다.</li>
+<li><b>업데이트:</b> 이 파일은 공개 GitHub 저장소(kim180cm-jpg/bybit-scanner)의 orderblock 폴더에서 받습니다. 누구나 볼 수 있는 공개 저장소이므로 계좌 정보와 기록 파일은 올리지 않습니다.</li>
+</ul>
+</div>
+
+<script>
+let DATA=null, OPEN=null, RECORDS={};
+const fmt=(n,d=6)=>{ if(n===null||n===undefined) return '-'; const a=Math.abs(n);
+  const digits = a>=100?2:(a>=1?4:6); return Number(n).toLocaleString('en-US',{maximumFractionDigits:digits}); };
+const dirKo=d=>d==='up'?'상승':(d==='down'?'하락':'횡보');
+const timeKo=t=>new Date(t).toLocaleString('ko-KR');
+
+async function scan(force){
+  const btn=document.getElementById('scanBtn'); btn.disabled=true;
+  document.getElementById('status').textContent='스캔 중입니다. 종목이 많아 1분쯤 걸릴 수 있어요…';
+  try{
+    const r=await fetch('/api/scan'+(force?'?force=1':'')); const d=await r.json();
+    if(d.error) throw new Error(d.error);
+    DATA=d; render();
+    document.getElementById('status').textContent='스캔 완료 '+timeKo(d.scanned_at)+' ('+d.elapsed_sec+'초) · 15분마다 자동 재스캔';
+  }catch(e){
+    document.getElementById('status').innerHTML='';
+    document.getElementById('cards').innerHTML='<div class="err">바이비트에서 데이터를 받지 못했습니다. 인터넷 연결을 확인하고 잠시 뒤 다시 스캔해 주세요.<br>('+e.message+')</div>';
+  }
+  btn.disabled=false;
+}
+
+function render(){
+  const d=DATA, c=d.counts;
+  const btc=document.getElementById('btc');
+  btc.className='btc '+d.btc_dir;
+  let block = d.btc_dir==='down' ? '비트 하락이라 롱은 차단됩니다' :
+              d.btc_dir==='up' ? '비트 상승이라 숏은 차단됩니다' : '비트 횡보라 양쪽 모두 봅니다';
+  btc.textContent='비트코인 방향: '+dirKo(d.btc_dir)+' ('+fmt(d.btc_price)+' USDT) — '+block;
+  document.getElementById('meta').innerHTML=
+    '검사 기준: 24시간 거래대금 300만 달러 이상 · 전체 '+c.total+'종목 중 기준 통과 '+c.liquid+'종목, 실제 검사 '+c.checked+'종목'+
+    (c.errors?' (조회 실패 '+c.errors+'종목)':'')+'<br>'+
+    '단계별 숫자: 오더블록+갭+구조돌파 '+c.ob+'종목 → 일봉·비트 방향 통과 '+c.direction+'종목 → 아직 안 쓴 구간 '+c.untouched+
+    '종목 → 손익비 3:1 이상 '+c.rr+'종목 → S·A등급 '+c.grade+'종목<br>'+
+    '리스크 기준: 하루 한 번 · 리스크 10% · 손절 손실 15,000원 기준';
+  const wrap=document.getElementById('cards');
+  if(!d.candidates.length){
+    wrap.innerHTML='<div class="meta">지금은 S·A등급 후보가 없습니다. 위 단계별 숫자를 보면 어디서 걸러졌는지 알 수 있어요. 억지로 진입하지 않는 것도 매매입니다.</div>';
+    document.getElementById('detail').innerHTML=''; return;
+  }
+  wrap.innerHTML=d.candidates.map((x,i)=>`
+    <div class="card ${x.grade}">
+      <div class="sym" onclick="toggle(${i})">${x.symbol.replace('USDT','')}</div>
+      <div><span class="grade">${x.grade}등급</span> (${x.score}/8점) · <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span></div>
+      ${x.state==='triggered'?'<div class="trig">진입 신호: 구간 터치 후 1시간봉 마감 확인. 다음 1시간봉 시가 진입 자리</div>':'<div>구간까지 거리 '+x.dist_pct+'% (아직 터치 안 함)</div>'}
+      <div>현재가 ${fmt(x.price)}</div>
+      <div>구간 ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)}</div>
+      <div>손익비 ${x.rr} : 1</div>
+      <div style="color:#5b6b7a;font-size:12px">종목 이름을 누르면 분석이 펼쳐집니다</div>
+    </div>`).join('');
+  if(OPEN!==null && d.candidates[OPEN]) showDetail(OPEN);
+}
+
+function toggle(i){ OPEN = (OPEN===i? null : i);
+  if(OPEN===null){ document.getElementById('detail').innerHTML=''; } else showDetail(OPEN); }
+
+function showDetail(i){
+  const x=DATA.candidates[i];
+  const riskPct=Math.abs(x.entry-x.stop)/x.entry*100;
+  const qty = 15000/(DATA.usdt_krw*Math.abs(x.entry-x.stop)); // 손절 손실 15,000원 기준 수량
+  const srRows=x.sr.map(s=>`<tr><td>${s.kind}</td><td>${fmt(s.price)}</td><td>${s.tf}</td><td>${s.touches}회</td><td>${s.dist_pct.toFixed(2)}%</td></tr>`).join('');
+  const rec=RECORDS[x.symbol];
+  document.getElementById('detail').innerHTML=`
+  <div class="detail open">
+    <div style="font-size:20px;font-weight:800">${x.symbol} <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span> ${x.grade}등급 (${x.score}/8점)</div>
+    <div>현재 가격: ${fmt(x.price)} USDT · 일봉 방향: ${dirKo(x.daily_dir)} · 상태: ${x.state==='triggered'?'진입 신호 (다음 1시간봉 시가)':'구간 대기 중 (아직 터치 안 함)'}</div>
+    <div>오더블록 구간: ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)} (형성: ${x.formed_tf}, ${timeKo(x.formed_time)})</div>
+    <div>갭(FVG) 구간: ${fmt(x.gap_low)} ~ ${fmt(x.gap_high)}</div>
+    <div>진입가 ${fmt(x.entry)} · 손절가 ${fmt(x.stop)} · 익절가 ${fmt(x.target)} (반대쪽 유동성) · 손익비 ${x.rr} : 1</div>
+    <div>리스크: 하루 한 번 · 리스크 10% · 손절 손실 15,000원 기준이면 수량 약 ${qty.toFixed(4)}개 (손절 거리 ${riskPct.toFixed(2)}%)</div>
+    <canvas id="chart" width="760" height="260"></canvas>
+    <div style="font-size:12px;color:#5b6b7a">차트: 4시간봉 최근 80봉 · 노란 띠=오더블록 구간, 청록 띠=갭, 선=진입/손절/익절</div>
+    <h4>강한 지지·저항</h4>
+    <table><tr><th>종류</th><th>가격</th><th>형성 타임프레임</th><th>터치 횟수</th><th>거리</th></tr>${srRows}</table>
+    <h4>계산기</h4>
+    <div>원화 금액 <input id="krw" type="number" value="80000" style="width:110px"> 원 ·
+    환율(USDT/KRW) <input id="rate" type="number" value="${Math.round(DATA.usdt_krw)}" style="width:90px"> ·
+    레버리지 <select id="lev"><option>3</option><option>5</option><option selected>7</option><option>10</option></select>배
+    <button class="gray" onclick="calc(${i})">계산</button></div>
+    <div id="calcOut"></div>
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button onclick="window.open('https://www.bybit.com/trade/usdt/${x.symbol}','_blank')">바이비트 열기</button>
+      <button class="gray" onclick="copyAnalysis(${i})">분석 복사</button>
+      ${rec?`<span style="font-weight:800;color:#0a7d33">기록됨 (${timeKo(rec.time)})</span><button class="gray" onclick="cancelRecord('${x.symbol}')">기록 취소</button>`
+           :`<button onclick="recordEntry(${i})">진입 기록</button>`}
+    </div>
+  </div>`;
+  drawChart(x); calc(i);
+}
+
+function calc(i){
+  const x=DATA.candidates[i];
+  const krw=parseFloat(document.getElementById('krw').value)||0;
+  const rate=parseFloat(document.getElementById('rate').value)||0;
+  const lev=parseFloat(document.getElementById('lev').value)||1;
+  const usdt=rate?krw/rate:0;
+  const notional=usdt*lev, qty=x.entry?notional/x.entry:0;
+  const stopLossKrw=qty*Math.abs(x.entry-x.stop)*rate;
+  const liq=x.direction==='long'?x.entry*(1-1/lev+0.005):x.entry*(1+1/lev-0.005);
+  document.getElementById('calcOut').innerHTML=
+    krw.toLocaleString()+'원 ÷ 환율 '+rate.toLocaleString()+' = <b>'+usdt.toFixed(2)+' USDT</b> (증거금)<br>'+
+    '레버리지 '+lev+'배면 명목금액 '+notional.toFixed(2)+' USDT, 수량 약 '+qty.toFixed(4)+'개<br>'+
+    '이 수량으로 손절하면 손실 약 '+Math.round(stopLossKrw).toLocaleString()+'원 · 청산가 근사 '+fmt(liq)+' (유지증거금 0.5% 가정 참고값)';
+}
+
+function drawChart(x){
+  const cv=document.getElementById('chart'); if(!cv) return;
+  const ctx=cv.getContext('2d'), W=cv.width, H=cv.height;
+  const data=x.chart; if(!data.length) return;
+  let lo=Math.min(...data.map(c=>c[3]),x.stop,x.ob_low), hi=Math.max(...data.map(c=>c[2]),x.target,x.ob_high);
+  const pad=(hi-lo)*0.05||1; lo-=pad; hi+=pad;
+  const Y=p=>H-(p-lo)/(hi-lo)*H;
+  ctx.clearRect(0,0,W,H);
+  // 오더블록 구간(노랑), 갭(청록)
+  ctx.fillStyle='rgba(242,183,5,.35)'; ctx.fillRect(0,Y(x.ob_high),W,Y(x.ob_low)-Y(x.ob_high));
+  ctx.fillStyle='rgba(0,200,220,.30)'; ctx.fillRect(0,Y(x.gap_high),W,Y(x.gap_low)-Y(x.gap_high));
+  const bw=W/data.length;
+  data.forEach((c,idx)=>{
+    const up=c[4]>=c[1]; ctx.strokeStyle=up?'#2ecc71':'#e74c3c'; ctx.fillStyle=ctx.strokeStyle;
+    const cx=idx*bw+bw/2;
+    ctx.beginPath(); ctx.moveTo(cx,Y(c[2])); ctx.lineTo(cx,Y(c[3])); ctx.stroke();
+    const y1=Y(Math.max(c[1],c[4])), y2=Y(Math.min(c[1],c[4]));
+    ctx.fillRect(idx*bw+1,y1,Math.max(1,bw-2),Math.max(1,y2-y1));
+  });
+  const line=(p,color,label)=>{ctx.strokeStyle=color;ctx.setLineDash([6,4]);
+    ctx.beginPath();ctx.moveTo(0,Y(p));ctx.lineTo(W,Y(p));ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=color;ctx.font='13px sans-serif';ctx.fillText(label+' '+fmt(p),8,Y(p)-4);};
+  line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); line(x.target,'#51cf66','익절');
+}
+
+async function copyAnalysis(i){
+  const x=DATA.candidates[i];
+  const text=[
+    x.symbol+' 현재 가격 '+fmt(x.price)+' USDT',
+    (x.direction==='long'?'롱':'숏')+' '+x.grade+'등급 ('+x.score+'/8점) · '+(x.state==='triggered'?'진입 신호: 다음 1시간봉 시가':'구간 대기 중'),
+    '오더블록 구간 '+fmt(x.ob_low)+' ~ '+fmt(x.ob_high)+' (형성 '+x.formed_tf+' '+timeKo(x.formed_time)+')',
+    '갭(FVG) '+fmt(x.gap_low)+' ~ '+fmt(x.gap_high),
+    '진입가 '+fmt(x.entry)+' · 손절가 '+fmt(x.stop)+' · 익절가 '+fmt(x.target)+' · 손익비 '+x.rr+' : 1',
+    '비트 방향 '+dirKo(DATA.btc_dir)+' · 일봉 방향 '+dirKo(x.daily_dir),
+    '리스크: 하루 한 번, 리스크 10%, 손절 손실 15,000원 기준',
+    '강한 지지·저항: '+x.sr.map(s=>s.kind+' '+fmt(s.price)+' ('+s.tf+', 터치 '+s.touches+'회, '+s.dist_pct.toFixed(2)+'%)').join(' / '),
+    '후보 찾기 도구 결과이며 수익을 보장하지 않습니다.'
+  ].join('\n');
+  try{ await navigator.clipboard.writeText(text); alert('분석이 복사됐습니다.'); }
+  catch(e){ prompt('아래 내용을 복사하세요', text); }
+}
+
+async function recordEntry(i){
+  const x=DATA.candidates[i];
+  const r=await fetch('/api/record',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({symbol:x.symbol,direction:x.direction,entry:x.entry,stop:x.stop,target:x.target,rr:x.rr,grade:x.grade})});
+  const d=await r.json();
+  if(d.ok){ RECORDS[x.symbol]=d.record; showDetail(i); }
+  else alert('기록에 실패했습니다: '+(d.error||''));
+}
+async function cancelRecord(sym){
+  const r=await fetch('/api/record/cancel',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({symbol:sym})});
+  const d=await r.json();
+  if(d.ok){ delete RECORDS[sym]; if(OPEN!==null) showDetail(OPEN); }
+}
+async function loadRecords(){
+  try{ const r=await fetch('/api/records'); const d=await r.json();
+    (d.records||[]).forEach(rec=>{ if(!rec.cancelled) RECORDS[rec.symbol]=rec; });
+  }catch(e){}
+}
+async function checkUpdate(){
+  document.getElementById('status').textContent='업데이트 확인 중…';
+  try{
+    const r=await fetch('/api/update'); const d=await r.json();
+    if(d.error) throw new Error(d.error);
+    if(!d.has_update){ document.getElementById('status').textContent='이미 최신 버전입니다 ('+d.current+')'; return; }
+    if(confirm('새 버전 '+d.latest+' 이 있습니다. 지금 업데이트할까요?\n'+(d.notes||''))){
+      const r2=await fetch('/api/update/apply',{method:'POST'}); const d2=await r2.json();
+      alert(d2.message||d2.error||'');
+    } else document.getElementById('status').textContent='새 버전 '+d.latest+' 있음 (현재 '+d.current+')';
+  }catch(e){ document.getElementById('status').textContent='업데이트 확인 실패: 인터넷 연결을 확인해 주세요.'; }
+}
+
+loadRecords().then(()=>scan(false));
+setInterval(()=>scan(true), 15*60*1000);  // 15분 자동 재스캔
+</script></body></html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        try:
+            if path == "/":
+                body = PAGE.replace("__VERSION__", VERSION).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif path == "/api/scan":
+                force = qs.get("force", ["0"])[0] == "1"
+                with _scan_lock:
+                    fresh = time.time() - _scan_cache["time"] < 60
+                    if force or not fresh or _scan_cache["data"] is None:
+                        _scan_cache["data"] = run_scan()
+                        _scan_cache["time"] = time.time()
+                    self.send_json(_scan_cache["data"])
+            elif path == "/api/records":
+                self.send_json({"records": load_records()})
+            elif path == "/api/update":
+                info = check_update()
+                info.pop("manifest", None)
+                self.send_json(info)
+            else:
+                self.send_json({"error": "없는 주소입니다."}, 404)
+        except Exception as e:
+            self.send_json({"error": "데이터를 받지 못했습니다. 인터넷 연결을 확인해 주세요. (" + str(e) + ")"}, 500)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+            if path == "/api/record":
+                records = load_records()
+                record = {
+                    "symbol": payload.get("symbol"), "direction": payload.get("direction"),
+                    "entry": payload.get("entry"), "stop": payload.get("stop"),
+                    "target": payload.get("target"), "rr": payload.get("rr"),
+                    "grade": payload.get("grade"), "time": int(time.time() * 1000),
+                    "risk_krw": RISK_KRW, "cancelled": False,
+                }
+                records.append(record)
+                save_records(records)
+                self.send_json({"ok": True, "record": record})
+            elif path == "/api/record/cancel":
+                records = load_records()
+                for rec in reversed(records):
+                    if rec.get("symbol") == payload.get("symbol") and not rec.get("cancelled"):
+                        rec["cancelled"] = True
+                        break
+                save_records(records)
+                self.send_json({"ok": True})
+            elif path == "/api/update/apply":
+                self.send_json(apply_update())
+            else:
+                self.send_json({"error": "없는 주소입니다."}, 404)
+        except Exception as e:
+            self.send_json({"error": str(e)}, 500)
+
+
+def open_browser(url):
+    """크롬을 먼저 찾고, 못 찾으면 기본 브라우저로 연다."""
+    candidates = []
+    for name in ("chrome", "google-chrome", "chromium"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    if os.name == "nt":
+        roots = [os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", ""),
+                 os.environ.get("LOCALAPPDATA", "")]
+        for root in roots:
+            if root:
+                candidates.append(os.path.join(root, "Google", "Chrome", "Application", "chrome.exe"))
+    for exe in candidates:
+        if exe and os.path.exists(exe):
+            try:
+                subprocess.Popen([exe, url])
+                return "크롬"
+            except Exception:
+                pass
+    webbrowser.open(url)
+    return "기본 브라우저"
+
+
+def main():
+    server = None
+    port = PORT_START
+    for port in range(PORT_START, PORT_START + 20):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        print("빈 포트를 찾지 못했습니다. 다른 검색기 창을 닫고 다시 실행해 주세요.")
+        input("엔터를 누르면 닫힙니다.")
+        return
+    url = "http://127.0.0.1:%d/" % port
+    print("=" * 50)
+    print(APP_NAME, VERSION)
+    print("브라우저가 자동으로 열립니다. 주소를 직접 입력하지 않아도 됩니다.")
+    print("이 검은 창을 닫으면 검색기가 종료됩니다.")
+    print("=" * 50)
+    browser = open_browser(url)
+    print(browser + "으로 열었습니다.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
