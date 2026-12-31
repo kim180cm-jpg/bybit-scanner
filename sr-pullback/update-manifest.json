@@ -1,6 +1,6 @@
 {
   "version": "2027.01.01.1",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/sr-pullback/scanner.py",
-  "sha256": "20f48b99ec1ddb6835d3672931f1c92cd74cec62559faf4cfd7b4c084beea981",
+  "sha256": "5ef1185e252859874bff10b67b80737651105bcc85895689f38da66fba181172",
   "notes": "강한 지지·저항선 표시 추가: 분석 펼침에 가격·형성 타임프레임(주봉/일봉/4시간봉)·터치 횟수·현재가 거리 목록, 미니차트에 타임프레임별 색 선과 범례."
 }
