@@ -37,7 +37,7 @@ LIQUIDITY_USD = 3_000_000
 MAX_SYMBOLS = 160
 DAY_MS = 86_400_000
 PORT = 8765
-SCANNER_VERSION = "2026.12.31.3"
+SCANNER_VERSION = "2026.12.31.4"
 # GitHub 공개 저장소 고정 주소 (기존 PC 스캐너와 같은 저장소, 폴더로 구분)
 UPDATE_MANIFEST_URL = ("https://raw.githubusercontent.com/kim180cm-jpg/"
                        "bybit-scanner/main/sr-pullback/update-manifest.json")
@@ -826,8 +826,17 @@ function enteredToday(){
   }catch(e){ return null; }
 }
 function markEntered(sym){
-  localStorage.setItem('sr-entered',JSON.stringify({date:new Date().toDateString(),symbol:sym}));
-  render();
+  try{
+    localStorage.setItem('sr-entered',JSON.stringify({date:new Date().toDateString(),symbol:sym}));
+  }catch(e){
+    alert('기록 저장에 실패했어요. 다시 눌러주세요.');
+    return;
+  }
+  render(); renderDetail();
+}
+function clearEntered(){
+  try{ localStorage.removeItem('sr-entered'); }catch(e){}
+  render(); renderDetail();
 }
 
 function render(){
@@ -1004,7 +1013,18 @@ function detailHtml(s,isWait,isEarly){
     '<div class="muted">격리 마진 기준 대략값이에요. 수수료는 뺀 계산이에요.</div>';
 
   if(!isWait){
-    h+='<div style="margin-top:14px"><button class="scan" onclick="markEntered(\''+s.base+'\')">이 종목으로 오늘 진입했어요 (기록하기)</button></div>';
+    const ent=enteredToday();
+    if(ent && ent.symbol===s.base){
+      h+='<div style="margin-top:14px"><button class="scan" disabled>\u2713 오늘 진입 기록됨 ('+s.base+')</button>'+
+        '<div class="warn" style="margin-top:8px">기록됐어요. 하루 한 번 규칙 — 오늘은 쉬는 날이에요.</div>'+
+        '<button style="margin-top:8px" onclick="clearEntered()">기록 취소</button></div>';
+    }else if(ent){
+      h+='<div style="margin-top:14px"><button class="scan" disabled>오늘 이미 진입 기록이 있어요 ('+ent.symbol+')</button>'+
+        '<div class="warn" style="margin-top:8px">하루 한 번 규칙 — 오늘은 쉬는 날이에요.</div>'+
+        '<button style="margin-top:8px" onclick="clearEntered()">기록 취소</button></div>';
+    }else{
+      h+='<div style="margin-top:14px"><button class="scan" onclick="markEntered(\''+s.base+'\')">이 종목으로 오늘 진입했어요 (기록하기)</button></div>';
+    }
   }
   h+='</div>';
   return h;
