@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""합성 데이터 점검: 오더블록 탐지, 갭 조건, 미터치 제외, 손익비 제외, 계산기 숫자."""
+import scanner as s
+
+
+def candle(t, o, h, l, c):
+    return {"t": t, "o": o, "h": h, "l": l, "c": c, "v": 1.0}
+
+
+def base_candles():
+    # 횡보 15봉 (가격 100 부근, 변동 작음)
+    out = []
+    for i in range(20):
+        out.append(candle(i * 4 * 3600_000, 100, 100.6, 99.4, 100.2))
+    return out
+
+
+def bullish_setup(with_gap=True):
+    cs = base_candles()
+    t = len(cs)
+    # 마지막 반대(하락) 캔들: 몸통 100 -> 99
+    cs.append(candle(t * 4 * 3600_000, 100, 100.3, 98.8, 99)); t += 1
+    # 강한 상승 3봉 + 구조 돌파(직전 고점 100.6 초과 종가)
+    cs.append(candle(t * 4 * 3600_000, 99, 102, 98.9, 101.8)); t += 1
+    if with_gap:
+        # 갭: 이 봉 저점 101.0 > 두 봉 전 고점 100.3
+        cs.append(candle(t * 4 * 3600_000, 102.2, 104, 101.0, 103.8)); t += 1
+    else:
+        cs.append(candle(t * 4 * 3600_000, 101.8, 103, 100.1, 102.8)); t += 1
+    cs.append(candle(t * 4 * 3600_000, 103.8, 105, 103.2 if with_gap else 101.5, 104.6)); t += 1
+    # 이후 가격이 구간(99~100) 위에서 유지 = 미터치
+    for k in range(6):
+        cs.append(candle(t * 4 * 3600_000, 104.5, 105.5, 103.8, 105)); t += 1
+    return cs
+
+
+def main():
+    ok = []
+
+    # 1) 오더블록 탐지
+    cs = bullish_setup(with_gap=True)
+    zones = s.detect_order_blocks(cs)
+    longs = [z for z in zones if z["direction"] == "long"]
+    assert longs, "롱 오더블록을 찾지 못함"
+    z = longs[0]
+    assert abs(z["ob_high"] - 100) < 1e-9 and abs(z["ob_low"] - 99) < 1e-9, z
+    ok.append("오더블록 탐지: 몸통 구간 99~100 확인")
+
+    # 2) 갭 없으면 제외
+    zones2 = s.detect_order_blocks(bullish_setup(with_gap=False))
+    assert not [x for x in zones2 if x["direction"] == "long"], "갭 없는데 후보가 나옴"
+    ok.append("갭 조건: 갭 없으면 후보 제외 확인")
+
+    # 3) 미터치 = waiting, 꼬리 터치 후 지난 구간 = used 제외
+    assert s.classify_zone(z, cs, []) == "waiting"
+    touched = list(cs)
+    touched.append(candle(999 * 4 * 3600_000, 101, 101.5, 99.9, 101.2))  # 꼬리가 구간 터치
+    touched.append(candle(1000 * 4 * 3600_000, 101.2, 102, 100.8, 101.8))
+    assert s.classify_zone(z, touched, []) == "used"
+    ok.append("미터치 판정: 미터치 waiting, 꼬리 터치한 구간 used 제외 확인")
+
+    # 4) 손익비 3:1 미만 제외 / 이상 통과
+    plan = s.plan_trade(z, cs, 105, "waiting")
+    # 진입 100, 손절 약 98.9, 익절은 다음 고점 -> 손익비 확인
+    if plan:
+        assert plan["rr"] >= 3
+        ok.append("손익비 통과 케이스: %.2f:1" % plan["rr"])
+    far_zone = dict(z, ob_high=104.8, ob_low=104.0)  # 익절까지 거리 짧음
+    assert s.plan_trade(far_zone, cs, 105, "waiting") is None
+    ok.append("손익비 제외: 3:1 미만이면 후보 제외 확인")
+
+    # 5) 계산기: 80,000원 / 환율 1,400 = 57.14 USDT
+    usdt = s.calc_usdt(80000, 1400)
+    assert round(usdt, 2) == 57.14, usdt
+    ok.append("계산기: 80,000원 ÷ 1,400 = %.2f USDT 확인" % usdt)
+
+    # 6) 등급 기준
+    grade, score = s.grade_zone(
+        {"direction": "long", "displacement_atr": 3.0, "gap_atr": 0.5, "bos_margin_atr": 0.8}, 4.5, "up", 10)
+    assert grade == "S" and score == 8, (grade, score)
+    ok.append("등급: 8점 만점 S등급 기준 확인")
+
+    # 7) 청산가 근사 (롱 7배)
+    liq = s.liquidation_price(100, 7, "long")
+    assert 85 < liq < 87, liq
+    ok.append("청산가 근사: 진입 100 롱 7배 = %.2f 확인" % liq)
+
+    for line in ok:
+        print("PASS", line)
+    print("전체 점검 통과 (%d개)" % len(ok))
+
+
+if __name__ == "__main__":
+    main()
