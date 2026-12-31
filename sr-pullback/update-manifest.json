@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.31.2",
+  "version": "2026.12.31.3",
   "url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/sr-pullback/scanner.py",
-  "sha256": "2c83c6e18063164750ae71137674f6e333883fc6f2d6fb1319c4554c13edb47a",
-  "notes": "초기 돌파 후보 추가: 1시간봉 횡보 48봉 상단 돌파 + 거래량 2배 이상 + 돌파선에서 3% 이내만 표시. 많이 오른 종목은 제외."
+  "sha256": "b89ce5529e758f59e7675e6dd2ce21b8c14a78eaaae7a846911dc2d76277ab3c",
+  "notes": "초기 돌파 거래량 핵심 조건: 거래량 2배 미만은 거래량 약함, 돌파 후 상승분 절반 이상 반납은 반납 중으로 따로 표시하고 후보 제외. 카드에 거래량 배수 표시."
 }
