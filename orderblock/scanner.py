@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 오더블록 독립 검색기 (PC 버전)
-- 일봉으로 방향, 4시간봉 오더블록 구간, 1시간봉 진입 확인
+- 아직 되돌아오지 않은 오더블록/FVG 구간을 미리 찾는 검색기
+- 이미 구간에 되돌아와 터치했거나 진행 중인 종목은 후보에서 제외
 - 후보를 찾아주는 도구입니다. 수익을 보장하지 않습니다.
 - 바이비트 공개 데이터만 읽습니다. 계좌 정보는 다루지 않습니다.
 """
@@ -22,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.7"
+VERSION = "v2027.01.01.8"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -190,51 +191,31 @@ def detect_order_blocks(candles):
     return kept
 
 
-def classify_zone(zone, candles4h, candles1h):
+def classify_zone(zone, candles4h, candles1h, price=None):
     """
-    구간 상태 판정.
-    - waiting: 아직 한 번도 터치 안 함 (꼬리 터치도 터치로 본다)
-    - triggered: 최근에 구간을 터치했고, 1시간봉이 구간 위(롱)/아래(숏)에서 마감
-                 -> 다음 1시간봉 시가 진입 신호
-    - used: 예전에 터치했거나 구간이 깨짐 -> 제외
+    구간 상태 판정. 이 검색기는 아직 되돌아오지 않은 구간만 찾는다.
+    - waiting: 형성 완료 뒤 4시간봉·1시간봉 꼬리 터치가 한 번도 없고,
+               현재가도 아직 구간에 닿지 않음 -> 후보
+    - used: 이미 터치했거나(꼬리 포함), 구간을 관통했거나, 현재가가
+            구간 안/반대편에 있음 -> 제외. 진입 신호가 발생해 진행 중인
+            종목도 여기서 제외된다. 이미 되돌아온 종목은 타이밍이 지난 것이다.
     """
     start = zone["formation_end"] + 1
-    first_touch = None
     for idx in range(start, len(candles4h)):
         c = candles4h[idx]
-        if zone["direction"] == "long":
-            if c["c"] < zone["ob_low"]:
-                return "used"  # 구간 아래로 마감 = 깨짐
-            if c["l"] <= zone["ob_high"]:
-                first_touch = idx
-                break
-        else:
-            if c["c"] > zone["ob_high"]:
-                return "used"
-            if c["h"] >= zone["ob_low"]:
-                first_touch = idx
-                break
-    if first_touch is None:
-        return "waiting"
-    # 터치한 4시간봉이 마지막 봉이 아니면 이미 지난 터치로 본다
-    if first_touch < len(candles4h) - 1:
-        return "used"
-    # 마지막 4시간봉에서 처음 터치: 1시간봉 마감 확인
-    if not candles1h:
-        return "used"
-    last1h = candles1h[-1]
-    touched_1h = any(
-        (x["l"] <= zone["ob_high"] if zone["direction"] == "long" else x["h"] >= zone["ob_low"])
-        for x in candles1h[-6:]
-    )
-    if not touched_1h:
-        return "used"
-    if zone["direction"] == "long" and last1h["c"] > zone["ob_high"]:
-        return "triggered"
-    if zone["direction"] == "short" and last1h["c"] < zone["ob_low"]:
-        return "triggered"
-    return "used"
-
+        if c["l"] <= zone["ob_high"] and c["h"] >= zone["ob_low"]:
+            return "used"
+    # 1시간봉 터치도 사용으로 본다 (형성 완료 시각 이후 봉만)
+    complete_ms = zone["time"] + 16 * 3600_000
+    for c in candles1h or []:
+        if c["t"] >= complete_ms and c["l"] <= zone["ob_high"] and c["h"] >= zone["ob_low"]:
+            return "used"
+    if price is not None:
+        if zone["direction"] == "long" and price <= zone["ob_high"]:
+            return "used"
+        if zone["direction"] == "short" and price >= zone["ob_low"]:
+            return "used"
+    return "waiting"
 
 def pivot_levels(candles, kind):
     """고점/저점 피벗(양쪽 2봉보다 높거나 낮은 자리) 목록. (가격, 시각, 봉번호)"""
@@ -410,7 +391,7 @@ def plan_trade(zone, candles4h, current_price, state):
     # 익절 자리는 진입가 너머 가장 가까운 고점/저점이다. 가까운 저항을
     # 건너뛰고 먼 고점을 잡으면 손익비가 부풀려져 가짜 S등급이 된다.
     if zone["direction"] == "long":
-        entry = current_price if state == "triggered" else zone["ob_high"]
+        entry = zone["ob_high"]  # 지정가 자리 (구간 상단)
         stop = zone["ob_low"] - max(0.1 * a, entry * 0.001)
         target = opposite_liquidity(candles4h, "long", entry, zone)
         if not target or entry <= stop:
@@ -420,7 +401,7 @@ def plan_trade(zone, candles4h, current_price, state):
             return None
         rr = (target - entry) / (entry - stop)
     else:
-        entry = current_price if state == "triggered" else zone["ob_low"]
+        entry = zone["ob_low"]  # 지정가 자리 (구간 하단)
         stop = zone["ob_high"] + max(0.1 * a, entry * 0.001)
         target = opposite_liquidity(candles4h, "short", entry, zone)
         if not target or stop <= entry:
@@ -513,8 +494,8 @@ def scan_symbol(symbol, price, btc_dir):
         stages["direction"] = True
         if h1 is None:
             h1 = fetch_klines(symbol, "60", 80)
-        state = classify_zone(zone, h4, h1)
-        if state == "used":
+        state = classify_zone(zone, h4, h1, price)
+        if state != "waiting":
             continue
         stages["untouched"] = True
         # 오래된 구간(4시간봉 60개=10일 초과)은 힘이 약해 제외한다
@@ -523,11 +504,10 @@ def scan_symbol(symbol, price, btc_dir):
         plan = plan_trade(zone, h4, price, state)
         if not plan:
             continue
-        # 대기 구간이 현재가에서 10% 넘게 멀면 지금 볼 후보가 아니다
-        if state == "waiting":
-            edge0 = zone["ob_high"] if zone["direction"] == "long" else zone["ob_low"]
-            if price and abs(edge0 - price) / price > 0.10:
-                continue
+        # 구간이 현재가에서 10% 넘게 멀면 지금 볼 후보가 아니다
+        edge0 = zone["ob_high"] if zone["direction"] == "long" else zone["ob_low"]
+        if price and abs(edge0 - price) / price > 0.10:
+            continue
         stages["rr"] = True
         age = len(h4) - 1 - zone["index"]
         grade, score = grade_zone(zone, plan["rr"], ddir, age)
@@ -604,10 +584,10 @@ def run_scan():
         cur = best.get(c["symbol"])
         if cur is None or (c["grade"], c["score"]) > (cur["grade"], cur["score"]):
             best[c["symbol"]] = c
+    # 전부 미터치 대기 종목이다. 등급 높은 순, 그다음 구간까지 가까운 순.
     result = sorted(best.values(),
-                    key=lambda c: (0 if c["state"] == "triggered" else 1,
-                                   0 if c["grade"] == "S" else 1,
-                                   abs(c["dist_pct"])))
+                    key=lambda c: (0 if c["grade"] == "S" else 1,
+                                   -c["score"], abs(c["dist_pct"])))
     return {
         "version": VERSION,
         "scanned_at": int(time.time() * 1000),
@@ -701,7 +681,7 @@ canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:
 .pattern svg{display:block}
 </style></head><body>
 <h1>오더블록 검색기 <span style="font-size:13px;color:#5b6b7a">__VERSION__</span></h1>
-<div class="sub">일봉으로 방향, 4시간봉 오더블록 구간, 1시간봉 진입 확인. 후보를 찾아주는 도구이며 수익을 보장하지 않습니다.</div>
+<div class="sub">아직 되돌아오지 않은 오더블록/FVG 구간을 미리 찾는 검색기입니다. 이미 되돌아와 터치했거나 진행 중인 종목은 제외합니다. 수익을 보장하지 않습니다.</div>
 <div class="bar">
   <button id="scanBtn" onclick="scan(true)">지금 스캔</button>
   <button class="gray" onclick="checkUpdate()">업데이트 확인</button>
@@ -715,18 +695,19 @@ canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:
 <div class="manual">
 <h3>설명서 (규칙과 숫자 기준)</h3>
 <ul>
-<li><b>시간봉:</b> 일봉으로 방향을 정하고, 4시간봉에서 오더블록 구간을 찾고, 진입은 1시간봉 마감으로 확인합니다.</li>
+<li><b>목적:</b> 오더블록/FVG가 형성됐지만 가격이 아직 그 구간까지 되돌아오지 않은 종목을 미리 찾습니다. 지정가를 걸어둘 자리를 찾는 것이 목적입니다.</li>
+<li><b>시간봉:</b> 일봉으로 방향을 정하고, 4시간봉에서 오더블록 구간을 찾습니다.</li>
 <li><b>오더블록 구간:</b> 강하게 움직이기 직전 마지막 반대 캔들의 몸통 구간입니다. 강한 움직임은 3봉 안에 1.5×ATR 이상 이동, 몸통 0.8×ATR 이상인 캔들 포함으로 정했습니다.</li>
 <li><b>갭(FVG):</b> 강한 움직임 3봉 안에 갭이 있어야 합니다(롱은 상승 갭, 숏은 하락 갭). 갭이 없으면 후보에서 뺍니다.</li>
 <li><b>구조 돌파(BOS/CHoCH):</b> 강한 움직임이 직전 10봉 고점(롱)/저점(숏)을 종가로 넘어야 합니다.</li>
-<li><b>미사용 구간만:</b> 구간을 한 번이라도 터치했으면(꼬리 터치 포함) 이미 사용된 구간으로 보고 제외합니다. 단, 방금 터치하고 1시간봉이 구간 위(롱)/아래(숏)에서 마감한 경우는 진입 신호로 표시합니다.</li>
-<li><b>진입:</b> 구간 터치 후 1시간봉이 구간 위(롱)/아래(숏)에서 마감하면 다음 1시간봉 시가가 진입 신호입니다.</li>
+<li><b>아직 안 온 구간만:</b> 형성 뒤 4시간봉·1시간봉 꼬리 터치가 한 번이라도 있었거나, 현재가가 이미 구간에 닿았거나 지나간 종목은 전부 제외합니다. 진입 신호가 발생해 진행 중인 종목도 올리지 않습니다. 이미 되돌아온 종목은 타이밍이 지난 것입니다.</li>
+<li><b>지정가 자리:</b> 카드의 진입가는 구간 상단(롱)/하단(숏) 지정가 자리, 손절가는 구간 반대편 밖, 익절가는 반대쪽 다음 고점/저점입니다. 구간까지 남은 거리(%)를 보고 지정가를 걸어둘지 판단하세요. 현재가에서 10% 넘게 먼 구간은 제외합니다.</li>
 <li><b>비트 차단:</b> 비트 하락이면 롱을 막고, 비트 상승이면 숏을 막습니다. 비트 방향은 일봉 종가와 20일선으로 정합니다.</li>
 <li><b>손익비:</b> 익절은 강한 움직임이 만든 고점/저점 너머의 다음 고점/저점, 손절은 구간 반대편 밖(0.1×ATR 여유). 손익비 3:1 미만은 제외합니다.</li>
 <li><b>유동성:</b> 24시간 거래대금 300만 달러 이상 종목만 검사합니다.</li>
 <li><b>등급 (8점 만점):</b> 강한 움직임 2.5ATR 이상 2점(1.8ATR 이상 1점), 갭 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점, 일봉 방향 일치 2점(횡보 1점), 구간 나이 30봉 이내 1점, 손익비 4 이상 1점. <b>S등급 7점 이상, A등급 5~6점</b>만 가로로 나열합니다.</li>
 <li><b>리스크:</b> 하루 한 번, 리스크 10% 기준. 손절 손실 15,000원을 기준으로 수량을 계산합니다.</li>
-<li><b>패턴 배지 (참고 표시):</b> 구간 형성 뒤 조정 모양을 이름과 작은 그림으로 표시합니다. 조정 봉 6개 이상일 때만 판정합니다. 유동성 쓸기는 조정 중 스윙 저점(롱)/고점(숏)을 꼬리가 0.1×ATR 이상 찌르고 종가가 안쪽으로 돌아온 경우, 하락 깃발(숏은 상승 깃발)은 종가 기울기가 반대 방향이고 앞 절반 대비 뒤 절반 고점·저점 평균이 둘 다 0.3×ATR 이상 같은 방향으로 움직인 기울어진 채널, 박스 횡보는 기울기 총변화 0.5×ATR 미만·고점/저점 평균 차이 0.3×ATR 미만·범위 0.8~3.5×ATR인 경우입니다. 판정 안 되면 배지를 붙이지 않습니다. <b>배지는 참고 표시일 뿐 등급·점수·후보 선정·진입 신호를 바꾸지 않으며, 패턴별 우위는 표본이 작아 확정할 수 없습니다.</b></li>
+<li><b>패턴 배지 (참고 표시):</b> 구간 형성 뒤 조정 모양을 이름과 작은 그림으로 표시합니다. 조정 봉 6개 이상일 때만 판정합니다. 유동성 쓸기는 조정 중 스윙 저점(롱)/고점(숏)을 꼬리가 0.1×ATR 이상 찌르고 종가가 안쪽으로 돌아온 경우, 하락 깃발(숏은 상승 깃발)은 종가 기울기가 반대 방향이고 앞 절반 대비 뒤 절반 고점·저점 평균이 둘 다 0.3×ATR 이상 같은 방향으로 움직인 기울어진 채널, 박스 횡보는 기울기 총변화 0.5×ATR 미만·고점/저점 평균 차이 0.3×ATR 미만·범위 0.8~3.5×ATR인 경우입니다. 판정 안 되면 배지를 붙이지 않습니다. <b>배지는 참고 표시일 뿐 등급·점수·후보 선정을 바꾸지 않으며, 패턴별 우위는 표본이 작아 확정할 수 없습니다.</b></li>
 <li><b>주의:</b> 영상에서 본 오더블록 주장은 아직 검증되지 않았습니다. 이 검색기는 조건에 맞는 후보를 찾아주는 역할만 합니다. 최종 판단은 직접 차트를 보고 하세요. 수익을 보장하지 않습니다.</li>
 <li><b>업데이트:</b> 이 파일은 공개 GitHub 저장소(kim180cm-jpg/bybit-scanner)의 orderblock 폴더에서 받습니다. 누구나 볼 수 있는 공개 저장소이므로 계좌 정보와 기록 파일은 올리지 않습니다.</li>
 </ul>
@@ -786,7 +767,7 @@ function render(){
   document.getElementById('meta').innerHTML=
     '검사 기준: 24시간 거래대금 300만 달러 이상 · 전체 '+c.total+'종목 중 기준 통과 '+c.liquid+'종목, 실제 검사 '+c.checked+'종목'+
     (c.errors?' (조회 실패 '+c.errors+'종목)':'')+'<br>'+
-    '단계별 숫자: 오더블록+갭+구조돌파 '+c.ob+'종목 → 일봉·비트 방향 통과 '+c.direction+'종목 → 아직 안 쓴 구간 '+c.untouched+
+    '단계별 숫자: 오더블록+갭+구조돌파 '+c.ob+'종목 → 일봉·비트 방향 통과 '+c.direction+'종목 → 아직 되돌아오지 않은 구간 '+c.untouched+
     '종목 → 손익비 3:1 이상 '+c.rr+'종목 → S·A등급 '+c.grade+'종목<br>'+
     '리스크 기준: 하루 한 번 · 리스크 10% · 손절 손실 15,000원 기준';
   const wrap=document.getElementById('cards');
@@ -799,8 +780,9 @@ function render(){
       <div class="sym">${x.symbol.replace('USDT','')}</div>
       <div><span class="grade">${x.grade}등급</span> (${x.score}/8점) · <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span></div>
       ${patternBadge(x)?'<div>'+patternBadge(x)+'</div>':''}
-      ${x.state==='triggered'?'<div class="trig">진입 신호: 구간 터치 후 1시간봉 마감 확인. 다음 1시간봉 시가 진입 자리</div>':'<div>구간까지 거리 '+x.dist_pct+'% (아직 터치 안 함)</div>'}
+      <div class="trig">아직 안 옴 · 구간까지 ${x.dist_pct}%</div>
       <div>현재가 ${fmt(x.price)}</div>
+      <div>지정가 진입 ${fmt(x.entry)} · 손절 ${fmt(x.stop)} · 익절 ${fmt(x.target)}</div>
       <div>구간 ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)}</div>
       <div>손익비 ${x.rr} : 1</div>
       <div style="color:#1f6feb;font-size:13px;font-weight:800">${OPEN===i?'분석 펼쳐짐 · 다시 누르면 닫힙니다 ▲':'카드 누르면 분석 펼쳐집니다 ▼'}</div>
@@ -827,7 +809,7 @@ function showDetail(i){
       <button class="gray" id="copySym${i}" onclick="copySymbol(${i})">종목명 복사</button>
       <button class="gray" onclick="copyAnalysis(${i})">분석 복사</button>
     </div>
-    <div>현재 가격: ${fmt(x.price)} USDT · 일봉 방향: ${dirKo(x.daily_dir)} · 상태: ${x.state==='triggered'?'진입 신호 (다음 1시간봉 시가)':'구간 대기 중 (아직 터치 안 함)'}</div>
+    <div>현재 가격: ${fmt(x.price)} USDT · 일봉 방향: ${dirKo(x.daily_dir)} · 상태: 아직 되돌아오지 않음 (구간까지 ${x.dist_pct}%)</div>
     <div>오더블록 구간: ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)} (형성: ${x.formed_tf}, ${timeKo(x.formed_time)})</div>
     <div>갭(FVG) 구간: ${fmt(x.gap_low)} ~ ${fmt(x.gap_high)}</div>
     <div>진입가 ${fmt(x.entry)} · 손절가 ${fmt(x.stop)} · 익절가 ${fmt(x.target)} (반대쪽 유동성) · 손익비 ${x.rr} : 1</div>
@@ -926,10 +908,10 @@ async function copyAnalysis(i){
   const x=DATA.candidates[i];
   const text=[
     x.symbol+' 현재 가격 '+fmt(x.price)+' USDT',
-    (x.direction==='long'?'롱':'숏')+' '+x.grade+'등급 ('+x.score+'/8점) · '+(x.state==='triggered'?'진입 신호: 다음 1시간봉 시가':'구간 대기 중')+(x.pattern?' · 조정 패턴 '+x.pattern.label+' (참고 표시)':''),
+    (x.direction==='long'?'롱':'숏')+' '+x.grade+'등급 ('+x.score+'/8점) · '+'아직 되돌아오지 않음 · 구간까지 '+x.dist_pct+'%'+(x.pattern?' · 조정 패턴 '+x.pattern.label+' (참고 표시)':''),
     '오더블록 구간 '+fmt(x.ob_low)+' ~ '+fmt(x.ob_high)+' (형성 '+x.formed_tf+' '+timeKo(x.formed_time)+')',
     '갭(FVG) '+fmt(x.gap_low)+' ~ '+fmt(x.gap_high),
-    '진입가 '+fmt(x.entry)+' · 손절가 '+fmt(x.stop)+' · 익절가 '+fmt(x.target)+' · 손익비 '+x.rr+' : 1',
+    '지정가 진입가 '+fmt(x.entry)+' · 손절가 '+fmt(x.stop)+' · 익절가 '+fmt(x.target)+' · 손익비 '+x.rr+' : 1',
     '비트 방향 '+dirKo(DATA.btc_dir)+' · 일봉 방향 '+dirKo(x.daily_dir),
     '리스크: 하루 한 번, 리스크 10%, 손절 손실 15,000원 기준',
     '강한 지지·저항: '+x.sr.map(s=>s.kind+' '+fmt(s.price)+' ('+s.tf+', 터치 '+s.touches+'회, '+s.dist_pct.toFixed(2)+'%)').join(' / '),
