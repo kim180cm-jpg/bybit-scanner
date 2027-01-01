@@ -50,9 +50,9 @@ def bearish_setup(with_gap=True, gap_late=False, pad=0):
         cs.append(candle(t * 4 * 3600_000, 97.8, 99.0, 96, 96.2)); t += 1
         cs.append(candle(t * 4 * 3600_000, 96.2, 96.8, 94.5, 95.4)); t += 1
     elif gap_late:
-        # 갭이 두 번째 하락봉에서 생기는 경우: 고점 97.9 < 두 봉 전 저점 98
+        # 갭이 두 번째 하락봉에서 생기는 경우: 고점 97.0 < 두 봉 전 저점 98
         cs.append(candle(t * 4 * 3600_000, 98.2, 99.9, 97.5, 97.8)); t += 1
-        cs.append(candle(t * 4 * 3600_000, 97.0, 97.9, 95, 95.4)); t += 1
+        cs.append(candle(t * 4 * 3600_000, 97.0, 97.0, 95, 95.4)); t += 1
     else:
         cs.append(candle(t * 4 * 3600_000, 98.2, 99.9, 97, 97.2)); t += 1
         cs.append(candle(t * 4 * 3600_000, 97.2, 98.5, 95, 95.4)); t += 1
@@ -187,6 +187,39 @@ def main():
     liq_s = s.liquidation_price(100, 7, "short")
     assert 113 < liq_s < 115, liq_s
     ok.append("숏 청산가 근사: 진입 100 숏 7배 = %.2f 확인" % liq_s)
+
+
+    # 16) 형성 봉이 구간 안에 마감하면 가짜 오더블록으로 제외 (WLD 사례 재현)
+    wld = base_candles()
+    t = len(wld)
+    wld.append(candle(t * 4 * 3600_000, 100, 100.3, 98.8, 99)); t += 1  # 음봉 구간 99~100
+    wld.append(candle(t * 4 * 3600_000, 99, 100.2, 98.4, 99.5)); t += 1  # 구간 안 마감 + 아래 관통
+    wld.append(candle(t * 4 * 3600_000, 99.5, 103, 99.4, 102.8)); t += 1
+    wld.append(candle(t * 4 * 3600_000, 103, 105, 101.2, 104.6)); t += 1
+    for k in range(6):
+        wld.append(candle(t * 4 * 3600_000, 104.5, 105.5, 103.8, 105)); t += 1
+    assert not [x for x in s.detect_order_blocks(wld)
+                if x["direction"] == "long" and abs(x["ob_high"] - 100) < 1e-9], \
+        "형성 중 구간을 관통했는데 후보가 나옴"
+    ok.append("가짜 구간 제외: 형성 봉이 구간 안에 마감하면 오더블록 아님 확인")
+
+    # 17) 약한 움직임(1.5ATR 미만)은 제외
+    weak = base_candles()
+    t = len(weak)
+    weak.append(candle(t * 4 * 3600_000, 100, 100.3, 98.8, 99)); t += 1
+    weak.append(candle(t * 4 * 3600_000, 99, 100.9, 98.9, 100.8)); t += 1
+    weak.append(candle(t * 4 * 3600_000, 101, 101.6, 100.5, 101.4)); t += 1
+    weak.append(candle(t * 4 * 3600_000, 101.4, 101.9, 101.1, 101.7)); t += 1
+    for k in range(6):
+        weak.append(candle(t * 4 * 3600_000, 101.7, 102.2, 101.2, 101.9)); t += 1
+    assert not [x for x in s.detect_order_blocks(weak) if x["direction"] == "long"], \
+        "약한 움직임인데 후보가 나옴"
+    ok.append("강한 움직임 기준: 1.5ATR 미만 이동은 제외 확인")
+
+    # 18) 복사 버튼: 종목명 복사와 분석 복사가 화면 코드에 있음
+    assert "종목명 복사" in s.PAGE and "copySymbol" in s.PAGE
+    assert "분석 복사" in s.PAGE and "현재 가격" in s.PAGE
+    ok.append("복사 기능: 종목명 복사·분석 복사 버튼 존재 확인")
 
     for line in ok:
         print("PASS", line)
