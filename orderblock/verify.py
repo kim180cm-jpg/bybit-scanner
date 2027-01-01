@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """합성 데이터 점검: 롱·숏 오더블록 탐지, 갭 조건, 미터치 제외, 진입 신호,
-손익비 제외, 비트 방향 차단, 계산기 숫자.
-핵심: 아직 되돌아오지 않은 구간만 후보, 이미 터치/진행 중은 제외."""
+손익비 표시, 비트 반대 방향 경고, 계산기 숫자.
+핵심: 형성된 구간은 전부 표시(메인/대기 구분), 이미 터치/진행 중만 제외."""
 import scanner as s
 
 
@@ -95,8 +95,9 @@ def main():
         assert plan["rr"] >= 3
         ok.append("손익비 통과 케이스: %.2f:1" % plan["rr"])
     far_zone = dict(z, ob_high=104.8, ob_low=104.0)  # 익절까지 거리 짧음
-    assert s.plan_trade(far_zone, cs, 105, "waiting") is None
-    ok.append("손익비 제외: 3:1 미만이면 후보 제외 확인")
+    far_plan = s.plan_trade(far_zone, cs, 105, "waiting")
+    assert far_plan is not None and not far_plan["rr_ok"], far_plan
+    ok.append("손익비 부족: 숨기지 않고 rr_ok=False로 대기 표시 확인")
 
     # 5) 계산기: 80,000원 / 환율 1,400 = 57.14 USDT
     usdt = s.calc_usdt(80000, 1400)
@@ -160,15 +161,16 @@ def main():
     plan_l = s.plan_trade(z, cs, 105, "waiting")
     assert plan_l and plan_l["entry"] == z["ob_high"], plan_l
     far_s = dict(zs, ob_low=95.2, ob_high=96.0, extreme=94.5)
-    assert s.plan_trade(far_s, cs_s, 95, "waiting") is None
-    ok.append("지정가 자리: 진입가=구간 끝, 손익비 3:1 미만 제외 확인")
+    far_s_plan = s.plan_trade(far_s, cs_s, 95, "waiting")
+    assert far_s_plan is not None and not far_s_plan["rr_ok"], far_s_plan
+    ok.append("지정가 자리: 진입가=구간 끝, 손익비 부족은 대기 표시 확인")
 
     # 13) 구간까지 거리 계산 (스캔 경로): 현재가 95, 숏 구간 하단 100 -> +5.26%
     dist = (zs["ob_low"] - 95) / 95 * 100
     assert abs(dist - 5.263) < 0.01, dist
     ok.append("거리 계산: 구간까지 남은 거리 %% 표시 확인")
 
-    # 14) 비트 상승이면 숏 차단, 비트 하락/횡보면 숏 후보 표시 (스캔 경로 전체)
+    # 14) 비트 상승이어도 숏은 숨기지 않고 경고 붙여 대기 후보로 표시
     daily_down = [candle(i * 86400_000, 200 - i * 2, 201 - i * 2, 198 - i * 2, 199 - i * 2)
                   for i in range(40)]
     assert s.daily_direction(daily_down) == "down"
@@ -182,7 +184,8 @@ def main():
     s.fetch_klines = fake_fetch
     try:
         out_up, _ = s.scan_symbol("TESTUSDT", 95, "up")
-        assert not out_up, "비트 상승인데 숏 후보가 나옴"
+        assert out_up and out_up[0]["tier"] == "wait" and out_up[0]["btc_warn"], out_up
+        assert "비트 반대 방향" in out_up[0]["wait_reasons"], out_up
         out_down, _ = s.scan_symbol("TESTUSDT", 95, "down")
         assert out_down and out_down[0]["direction"] == "short", out_down
         out_side, _ = s.scan_symbol("TESTUSDT", 95, "sideways")
@@ -193,7 +196,7 @@ def main():
         assert not out_touched, "이미 되돌아온 종목이 후보로 나옴"
     finally:
         s.fetch_klines = orig_fetch
-    ok.append("비트 차단: 비트 상승 시 숏 차단, 하락/횡보 시 숏 후보 표시 확인")
+    ok.append("비트 반대 방향: 숨기지 않고 빨간 경고 대기 후보로 표시 확인")
 
     # 15) 숏 청산가 근사 (숏 7배는 진입가 위)
     liq_s = s.liquidation_price(100, 7, "short")
@@ -275,6 +278,55 @@ def main():
     assert "patternBadge" in s.PAGE and "조정 패턴" in s.PAGE
     assert "패턴 배지 (참고 표시)" in s.PAGE
     ok.append("패턴 배지 표시: 이름+그림 배지와 설명서 기준 존재 확인")
+
+    # 21) 먼 거리 구간도 표시: 현재가 80, 숏 구간 하단 100 -> 거리 +25%
+    def fake_fetch2(symbol, interval, limit=200):
+        if interval == "240":
+            return bearish_setup(with_gap=True, pad=20)
+        if interval == "D":
+            return daily_down
+        return []
+    s.fetch_klines = fake_fetch2
+    try:
+        out_far, _ = s.scan_symbol("TESTUSDT", 80, "down")
+        assert out_far and out_far[0]["dist_pct"] > 10, out_far
+        assert "먼 구간" in out_far[0]["wait_reasons"], out_far
+        assert out_far[0]["tier"] == "wait", out_far
+    finally:
+        s.fetch_klines = orig_fetch
+    ok.append("먼 거리 구간: 10% 넘어도 숨기지 않고 먼 구간 경고로 표시 확인")
+
+    # 22) 낮은 등급도 B·C로 표시 (숨기지 않음)
+    g, sc = s.grade_zone({"direction": "long", "displacement_atr": 1.6,
+                          "gap_atr": 0.1, "bos_margin_atr": 0.1}, 2.0, "down", 50)
+    assert g in ("B", "C"), (g, sc)
+    ok.append("낮은 등급: B·C등급으로 대기 표시 확인 (%s등급 %d/8점)" % (g, sc))
+
+    # 23) 조회 실패 재시도: 두 번 실패 후 성공하면 결과를 받는다
+    import urllib.request as _ur
+    calls = {"n": 0}
+    class FakeResp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'{"ok": 1}'
+    orig_urlopen = _ur.urlopen
+    def flaky(req, timeout=15):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise OSError("일시 실패")
+        return FakeResp()
+    _ur.urlopen = flaky
+    try:
+        assert s.http_get_json("https://example.invalid/x", retries=3) == {"ok": 1}
+        assert calls["n"] == 3, calls
+    finally:
+        _ur.urlopen = orig_urlopen
+    ok.append("조회 실패 재시도: 2번 실패 후 3번째 성공 확인")
+
+    # 24) 화면에 메인/대기 후보 구분과 경고 표시가 있음
+    assert "메인 후보" in s.PAGE and "대기 후보" in s.PAGE
+    assert "비트 반대 방향" in s.PAGE and "먼 구간" in s.PAGE
+    ok.append("화면 구분: 메인 후보·대기 후보·경고 표시 존재 확인")
 
     for line in ok:
         print("PASS", line)
