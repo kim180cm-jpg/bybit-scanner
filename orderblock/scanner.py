@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.6"
+VERSION = "v2027.01.01.7"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -340,6 +340,70 @@ def grade_zone(zone, rr, daily_dir, age_bars):
     return grade, score
 
 
+def classify_pattern(candles, zone):
+    """구간 형성 뒤 조정 모양 판정 (참고 배지용, 등급·선정에 영향 없음).
+
+    형성 완료 다음 봉부터 최근 봉까지의 조정 구간을 본다. 조정 봉이
+    6개 미만이면 판정하지 않는다(None).
+    - 유동성 쓸기: 조정 중 생긴 스윙 저점(롱)/고점(숏)을 꼬리가
+      0.1×ATR 이상 찌르고 종가가 그 자리 안쪽으로 돌아온 경우.
+      구간 자체를 터치한 경우는 이미 사용된 구간이라 여기 오지 않는다.
+    - 하락 깃발(숏은 상승 깃발): 조정 봉 6개 이상, 종가 기울기가
+      반대 방향이고, 앞 절반 대비 뒤 절반의 고점·저점 평균이 둘 다
+      0.3×ATR 이상 같은 방향으로 내려간(숏은 올라간) 기울어진 채널.
+    - 박스 횡보: 조정 봉 6개 이상, 종가 기울기 총변화 0.5×ATR 미만,
+      앞/뒤 절반 고점·저점 평균 차이 0.3×ATR 미만, 조정 범위
+      0.8~3.5×ATR인 네모 횡보.
+    판정 순서는 유동성 쓸기 → 깃발 → 박스. 어느 것도 아니면 None.
+    """
+    start = zone["formation_end"] + 1
+    adj = candles[start:]
+    if len(adj) < 6:
+        return None
+    a = zone["atr"]
+    if a <= 0:
+        return None
+    long = zone["direction"] == "long"
+
+    # 유동성 쓸기: 조정 중 스윙 자리(양쪽 2봉 기준)를 찌르고 돌아옴
+    kind = "low" if long else "high"
+    for price, _t, idx in pivot_levels(adj, kind):
+        for c in adj[idx + 3:]:
+            if long and c["l"] < price - 0.1 * a and c["c"] > price:
+                return {"key": "sweep", "label": "유동성 쓸기"}
+            if not long and c["h"] > price + 0.1 * a and c["c"] < price:
+                return {"key": "sweep", "label": "유동성 쓸기"}
+
+    # 종가 기울기 (최소제곱, 봉당 변화)
+    n = len(adj)
+    xs = list(range(n))
+    ys = [c["c"] for c in adj]
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    denom = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom if denom else 0.0
+
+    half = n // 2
+    first, second = adj[:half], adj[half:]
+    hi_diff = (sum(c["h"] for c in second) / len(second)
+               - sum(c["h"] for c in first) / len(first))
+    lo_diff = (sum(c["l"] for c in second) / len(second)
+               - sum(c["l"] for c in first) / len(first))
+
+    # 깃발: 기울어진 채널 (롱은 하락 깃발, 숏은 상승 깃발)
+    if long and slope < 0 and hi_diff <= -0.3 * a and lo_diff <= -0.3 * a:
+        return {"key": "flag", "label": "하락 깃발"}
+    if not long and slope > 0 and hi_diff >= 0.3 * a and lo_diff >= 0.3 * a:
+        return {"key": "flag", "label": "상승 깃발"}
+
+    # 박스 횡보: 기울기 작고 고점·저점이 평평한 네모
+    rng = max(c["h"] for c in adj) - min(c["l"] for c in adj)
+    if (abs(slope) * n < 0.5 * a and abs(hi_diff) < 0.3 * a
+            and abs(lo_diff) < 0.3 * a and 0.8 * a <= rng <= 3.5 * a):
+        return {"key": "box", "label": "박스 횡보"}
+    return None
+
+
 def plan_trade(zone, candles4h, current_price, state):
     """진입/손절/익절/손익비 계산. 손익비 3:1 미만이면 None."""
     a = zone["atr"]
@@ -484,6 +548,7 @@ def scan_symbol(symbol, price, btc_dir):
             "sr": strong_sr_list(daily, h4, price),
             "chart": [[c["t"], c["o"], c["h"], c["l"], c["c"]] for c in h4[-80:]],
             "chart_from": max(0, len(h4) - 80), "zone_index": zone["index"],
+            "pattern": classify_pattern(h4, zone),
         })
     return out, stages
 
@@ -632,6 +697,8 @@ input,select{padding:7px;border:1px solid #c9d3dd;border-radius:8px;font-size:14
 .manual{background:#fff;border-radius:12px;padding:14px 18px;line-height:1.8;font-size:14px;margin-top:16px}
 canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:10px}
 .err{background:#fdecea;color:#8b1a1a;border-radius:12px;padding:14px;line-height:1.7}
+.pattern{display:inline-flex;align-items:center;gap:5px;background:#eef3fb;border:1px solid #c7d7ee;color:#24466e;border-radius:999px;padding:2px 9px 2px 6px;font-size:12px;font-weight:700;margin:4px 0}
+.pattern svg{display:block}
 </style></head><body>
 <h1>오더블록 검색기 <span style="font-size:13px;color:#5b6b7a">__VERSION__</span></h1>
 <div class="sub">일봉으로 방향, 4시간봉 오더블록 구간, 1시간봉 진입 확인. 후보를 찾아주는 도구이며 수익을 보장하지 않습니다.</div>
@@ -659,6 +726,7 @@ canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:
 <li><b>유동성:</b> 24시간 거래대금 300만 달러 이상 종목만 검사합니다.</li>
 <li><b>등급 (8점 만점):</b> 강한 움직임 2.5ATR 이상 2점(1.8ATR 이상 1점), 갭 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점, 일봉 방향 일치 2점(횡보 1점), 구간 나이 30봉 이내 1점, 손익비 4 이상 1점. <b>S등급 7점 이상, A등급 5~6점</b>만 가로로 나열합니다.</li>
 <li><b>리스크:</b> 하루 한 번, 리스크 10% 기준. 손절 손실 15,000원을 기준으로 수량을 계산합니다.</li>
+<li><b>패턴 배지 (참고 표시):</b> 구간 형성 뒤 조정 모양을 이름과 작은 그림으로 표시합니다. 조정 봉 6개 이상일 때만 판정합니다. 유동성 쓸기는 조정 중 스윙 저점(롱)/고점(숏)을 꼬리가 0.1×ATR 이상 찌르고 종가가 안쪽으로 돌아온 경우, 하락 깃발(숏은 상승 깃발)은 종가 기울기가 반대 방향이고 앞 절반 대비 뒤 절반 고점·저점 평균이 둘 다 0.3×ATR 이상 같은 방향으로 움직인 기울어진 채널, 박스 횡보는 기울기 총변화 0.5×ATR 미만·고점/저점 평균 차이 0.3×ATR 미만·범위 0.8~3.5×ATR인 경우입니다. 판정 안 되면 배지를 붙이지 않습니다. <b>배지는 참고 표시일 뿐 등급·점수·후보 선정·진입 신호를 바꾸지 않으며, 패턴별 우위는 표본이 작아 확정할 수 없습니다.</b></li>
 <li><b>주의:</b> 영상에서 본 오더블록 주장은 아직 검증되지 않았습니다. 이 검색기는 조건에 맞는 후보를 찾아주는 역할만 합니다. 최종 판단은 직접 차트를 보고 하세요. 수익을 보장하지 않습니다.</li>
 <li><b>업데이트:</b> 이 파일은 공개 GitHub 저장소(kim180cm-jpg/bybit-scanner)의 orderblock 폴더에서 받습니다. 누구나 볼 수 있는 공개 저장소이므로 계좌 정보와 기록 파일은 올리지 않습니다.</li>
 </ul>
@@ -670,6 +738,28 @@ const fmt=(n,d=6)=>{ if(n===null||n===undefined) return '-'; const a=Math.abs(n)
   const digits = a>=100?2:(a>=1?4:6); return Number(n).toLocaleString('en-US',{maximumFractionDigits:digits}); };
 const dirKo=d=>d==='up'?'상승':(d==='down'?'하락':'횡보');
 const timeKo=t=>new Date(t).toLocaleString('ko-KR');
+
+// 패턴 배지: 이름 + 작은 모양 그림. 차트를 가리지 않게 배지 안에만 그린다.
+// 숏은 롱 그림을 위아래로 뒤집어 반대 방향으로 표시한다.
+function patternBadge(x){
+  if(!x.pattern) return '';
+  const flip = x.direction==='short' ? ' transform="translate(0,16) scale(1,-1)"' : '';
+  let shape='';
+  if(x.pattern.key==='flag'){
+    // 기울어진 채널: 평행한 두 선 사이 지그재그 (롱은 아래로 기울어짐)
+    shape='<path d="M2 3 L34 9 M2 9 L34 15" stroke="#7aa2d6" stroke-width="1.2" fill="none"/>'
+         +'<polyline points="3,6 9,4.5 15,8.5 21,7 27,11 33,9.5" stroke="#24466e" stroke-width="1.6" fill="none"/>';
+  }else if(x.pattern.key==='box'){
+    // 네모 횡보: 상자 안 지그재그
+    shape='<rect x="2" y="3" width="32" height="10" stroke="#7aa2d6" stroke-width="1.2" fill="none"/>'
+         +'<polyline points="3,11 9,5 15,11 21,5 27,11 33,6" stroke="#24466e" stroke-width="1.6" fill="none"/>';
+  }else if(x.pattern.key==='sweep'){
+    // 유동성 쓸기: 저점 선 아래로 찌르고 올라오는 모양
+    shape='<line x1="2" y1="10" x2="34" y2="10" stroke="#7aa2d6" stroke-width="1.2" stroke-dasharray="3 2"/>'
+         +'<polyline points="3,4 12,9 18,14.5 24,8 33,3" stroke="#24466e" stroke-width="1.6" fill="none"/>';
+  }
+  return '<span class="pattern"><svg width="36" height="16" viewBox="0 0 36 16" aria-hidden="true"><g'+flip+'>'+shape+'</g></svg>'+x.pattern.label+'</span>';
+}
 
 async function scan(force){
   const btn=document.getElementById('scanBtn'); btn.disabled=true;
@@ -708,6 +798,7 @@ function render(){
     <div class="card ${x.grade}${OPEN===i?' open':''}" onclick="toggle(${i})" role="button" aria-expanded="${OPEN===i}">
       <div class="sym">${x.symbol.replace('USDT','')}</div>
       <div><span class="grade">${x.grade}등급</span> (${x.score}/8점) · <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span></div>
+      ${patternBadge(x)?'<div>'+patternBadge(x)+'</div>':''}
       ${x.state==='triggered'?'<div class="trig">진입 신호: 구간 터치 후 1시간봉 마감 확인. 다음 1시간봉 시가 진입 자리</div>':'<div>구간까지 거리 '+x.dist_pct+'% (아직 터치 안 함)</div>'}
       <div>현재가 ${fmt(x.price)}</div>
       <div>구간 ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)}</div>
@@ -730,7 +821,8 @@ function showDetail(i){
   const rec=RECORDS[x.symbol];
   document.getElementById('detail').innerHTML=`
   <div class="detail open">
-    <div style="font-size:20px;font-weight:800">${x.symbol} <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span> ${x.grade}등급 (${x.score}/8점)</div>
+    <div style="font-size:20px;font-weight:800">${x.symbol} <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span> ${x.grade}등급 (${x.score}/8점) ${patternBadge(x)}</div>
+    ${x.pattern?'<div style="font-size:13px;color:#5b6b7a">조정 패턴: '+x.pattern.label+' (참고 표시, 등급·신호에 영향 없음)</div>':''}
     <div style="margin:8px 0;display:flex;gap:8px;flex-wrap:wrap">
       <button class="gray" id="copySym${i}" onclick="copySymbol(${i})">종목명 복사</button>
       <button class="gray" onclick="copyAnalysis(${i})">분석 복사</button>
@@ -834,7 +926,7 @@ async function copyAnalysis(i){
   const x=DATA.candidates[i];
   const text=[
     x.symbol+' 현재 가격 '+fmt(x.price)+' USDT',
-    (x.direction==='long'?'롱':'숏')+' '+x.grade+'등급 ('+x.score+'/8점) · '+(x.state==='triggered'?'진입 신호: 다음 1시간봉 시가':'구간 대기 중'),
+    (x.direction==='long'?'롱':'숏')+' '+x.grade+'등급 ('+x.score+'/8점) · '+(x.state==='triggered'?'진입 신호: 다음 1시간봉 시가':'구간 대기 중')+(x.pattern?' · 조정 패턴 '+x.pattern.label+' (참고 표시)':''),
     '오더블록 구간 '+fmt(x.ob_low)+' ~ '+fmt(x.ob_high)+' (형성 '+x.formed_tf+' '+timeKo(x.formed_time)+')',
     '갭(FVG) '+fmt(x.gap_low)+' ~ '+fmt(x.gap_high),
     '진입가 '+fmt(x.entry)+' · 손절가 '+fmt(x.stop)+' · 익절가 '+fmt(x.target)+' · 손익비 '+x.rr+' : 1',
