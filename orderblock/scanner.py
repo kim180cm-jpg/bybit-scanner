@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """
 오더블록 독립 검색기 (PC 버전)
-- 아직 되돌아오지 않은 오더블록/FVG 구간을 미리 찾는 검색기
+- 형성된 오더블록/FVG 구간 중 아직 되돌아오지 않은 종목을 전부 보여주는 검색기
+- S·A등급+손익비 3:1 이상+비트 방향 일치는 메인 후보, 먼 거리/낮은 등급/
+  손익비 부족/비트 반대 방향은 경고 붙인 대기 후보로 구분
 - 이미 구간에 되돌아와 터치했거나 진행 중인 종목은 후보에서 제외
 - 후보를 찾아주는 도구입니다. 수익을 보장하지 않습니다.
 - 바이비트 공개 데이터만 읽습니다. 계좌 정보는 다루지 않습니다.
@@ -23,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.8"
+VERSION = "v2027.01.01.9"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -297,7 +299,8 @@ def grade_zone(zone, rr, daily_dir, age_bars):
     강한 움직임 2.5ATR 이상 2점 / 1.8ATR 이상 1점
     갭 크기 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점
     일봉 방향 일치 2점 (횡보면 1점), 신선도 30봉 이내 1점, 손익비 4 이상 1점
-    S등급 7점 이상, A등급 5~6점, 그 아래는 표시하지 않음
+    S등급 7점 이상, A등급 5~6점, B등급 3~4점, C등급 2점 이하.
+    낮은 등급도 숨기지 않고 대기 후보로 보여준다 (형성된 구간은 스캔에 떠야 한다).
     """
     score = 0
     if zone["displacement_atr"] >= 2.5:
@@ -317,7 +320,7 @@ def grade_zone(zone, rr, daily_dir, age_bars):
         score += 1
     if rr >= 4:
         score += 1
-    grade = "S" if score >= 7 else ("A" if score >= 5 else None)
+    grade = "S" if score >= 7 else ("A" if score >= 5 else ("B" if score >= 3 else "C"))
     return grade, score
 
 
@@ -386,7 +389,12 @@ def classify_pattern(candles, zone):
 
 
 def plan_trade(zone, candles4h, current_price, state):
-    """진입/손절/익절/손익비 계산. 손익비 3:1 미만이면 None."""
+    """진입/손절/익절/손익비 계산.
+
+    형성된 구간은 스캔에 떠야 하므로 손익비 3:1 미만이어도 계획을 돌려준다.
+    대신 rr_ok=False로 표시해 대기 후보로 구분한다. 익절 자리가 없으면
+    target=None, rr=None으로 표시한다.
+    """
     a = zone["atr"]
     # 익절 자리는 진입가 너머 가장 가까운 고점/저점이다. 가까운 저항을
     # 건너뛰고 먼 고점을 잡으면 손익비가 부풀려져 가짜 S등급이 된다.
@@ -394,32 +402,39 @@ def plan_trade(zone, candles4h, current_price, state):
         entry = zone["ob_high"]  # 지정가 자리 (구간 상단)
         stop = zone["ob_low"] - max(0.1 * a, entry * 0.001)
         target = opposite_liquidity(candles4h, "long", entry, zone)
-        if not target or entry <= stop:
-            return None
-        # 손절폭이 0.35xATR보다 좁으면 흔들림에 바로 걸리는 자리라 제외
-        if entry - stop < 0.35 * a:
-            return None
-        rr = (target - entry) / (entry - stop)
     else:
         entry = zone["ob_low"]  # 지정가 자리 (구간 하단)
         stop = zone["ob_high"] + max(0.1 * a, entry * 0.001)
         target = opposite_liquidity(candles4h, "short", entry, zone)
-        if not target or stop <= entry:
-            return None
-        if stop - entry < 0.35 * a:
-            return None
-        rr = (entry - target) / (stop - entry)
-    if rr < MIN_RR:
+    if entry == stop:
         return None
-    return {"entry": entry, "stop": stop, "target": target, "rr": rr}
+    # 손절폭이 0.35xATR보다 좁으면 흔들림에 바로 걸리는 자리라 경고 표시
+    narrow_stop = abs(entry - stop) < 0.35 * a
+    rr = None
+    if target:
+        rr = abs(target - entry) / abs(entry - stop)
+    return {"entry": entry, "stop": stop, "target": target, "rr": rr,
+            "rr_ok": bool(rr is not None and rr >= MIN_RR and not narrow_stop),
+            "narrow_stop": narrow_stop}
 
 
 # ---------------- 바이비트 데이터 ----------------
 
-def http_get_json(url, timeout=15):
-    req = urllib.request.Request(url, headers={"User-Agent": "orderblock-scanner/" + VERSION})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def http_get_json(url, timeout=15, retries=3):
+    """실패하면 간격을 늘려가며 재시도한다. 요청 제한(429)이면 더 오래 쉰다.
+    조회 실패 종목이 한꺼번에 쏟아지는 것을 막기 위한 것이다."""
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "orderblock-scanner/" + VERSION})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            last_err = e
+            if attempt < retries - 1:
+                code = getattr(e, "code", None)
+                time.sleep(2.0 * (attempt + 1) if code == 429 else 0.6 * (attempt + 1))
+    raise last_err
 
 
 def fetch_tickers():
@@ -467,8 +482,14 @@ _scan_lock = threading.Lock()
 
 
 def scan_symbol(symbol, price, btc_dir):
-    """종목 하나 검사. (후보 목록, 단계 도달 여부) 반환."""
-    stages = {"ob": False, "untouched": False, "direction": False, "rr": False, "grade": False}
+    """종목 하나 검사. (후보 목록, 단계 도달 여부) 반환.
+
+    형성된 오더블록/FVG 중 아직 닿지 않은 구간은 전부 돌려준다.
+    먼 거리/낮은 등급/손익비 부족/비트·일봉 반대 방향은 숨기지 않고
+    대기 후보(tier="wait")로 이유를 붙여 구분한다. 이미 닿았거나
+    관통했거나 진행 중인 구간만 제외한다.
+    """
+    stages = {"ob": False, "untouched": False, "shown": False, "main": False, "wait": False}
     h4 = fetch_klines(symbol, "240", 200)
     if len(h4) < 40:
         return [], stages
@@ -480,50 +501,56 @@ def scan_symbol(symbol, price, btc_dir):
     ddir = daily_direction(daily)
     h1 = None
     out = []
-    for zone in zones:  # 방향 차단을 먼저 적용하므로 전부 검사 (숏이 밀려나지 않게)
-        # 비트 방향 차단: 비트 하락이면 롱 차단, 비트 상승이면 숏 차단
-        if btc_dir == "down" and zone["direction"] == "long":
-            continue
-        if btc_dir == "up" and zone["direction"] == "short":
-            continue
-        # 일봉 방향과 반대면 제외 (횡보면 양쪽 허용)
-        if ddir == "up" and zone["direction"] == "short":
-            continue
-        if ddir == "down" and zone["direction"] == "long":
-            continue
-        stages["direction"] = True
+    for zone in zones:
         if h1 is None:
             h1 = fetch_klines(symbol, "60", 80)
         state = classify_zone(zone, h4, h1, price)
         if state != "waiting":
-            continue
+            continue  # 이미 닿음/관통/진행 중은 제외 (이전 지시 유지)
         stages["untouched"] = True
         # 오래된 구간(4시간봉 60개=10일 초과)은 힘이 약해 제외한다
-        if len(h4) - 1 - zone["index"] > 60:
+        age = len(h4) - 1 - zone["index"]
+        if age > 60:
             continue
         plan = plan_trade(zone, h4, price, state)
         if not plan:
             continue
-        # 구간이 현재가에서 10% 넘게 멀면 지금 볼 후보가 아니다
-        edge0 = zone["ob_high"] if zone["direction"] == "long" else zone["ob_low"]
-        if price and abs(edge0 - price) / price > 0.10:
-            continue
-        stages["rr"] = True
-        age = len(h4) - 1 - zone["index"]
-        grade, score = grade_zone(zone, plan["rr"], ddir, age)
-        if not grade:
-            continue
-        stages["grade"] = True
         edge = zone["ob_high"] if zone["direction"] == "long" else zone["ob_low"]
         dist_pct = (edge - price) / price * 100 if price else 0
+        grade, score = grade_zone(zone, plan["rr"] or 0, ddir, age)
+        # 경고 사유: 숨기지 않고 카드에 붙인다
+        reasons = []
+        btc_warn = (btc_dir == "down" and zone["direction"] == "long") or \
+                   (btc_dir == "up" and zone["direction"] == "short")
+        if btc_warn:
+            reasons.append("비트 반대 방향")
+        daily_warn = (ddir == "up" and zone["direction"] == "short") or \
+                     (ddir == "down" and zone["direction"] == "long")
+        if daily_warn:
+            reasons.append("일봉 반대 방향")
+        if abs(dist_pct) > 10:
+            reasons.append("먼 구간")
+        if grade in ("B", "C"):
+            reasons.append("낮은 등급")
+        if plan["target"] is None:
+            reasons.append("익절 자리 없음")
+        elif plan["rr"] is not None and plan["rr"] < MIN_RR:
+            reasons.append("손익비 3:1 미만")
+        if plan["narrow_stop"]:
+            reasons.append("손절폭 좁음")
+        tier = "main" if not reasons else "wait"
+        stages["shown"] = True
+        stages[tier] = True
         out.append({
             "symbol": symbol, "price": price, "direction": zone["direction"],
-            "state": state, "grade": grade, "score": score,
+            "state": state, "grade": grade, "score": score, "tier": tier,
+            "wait_reasons": reasons, "btc_warn": btc_warn,
             "ob_high": zone["ob_high"], "ob_low": zone["ob_low"],
             "gap_low": zone["gap_low"], "gap_high": zone["gap_high"],
             "formed_time": zone["time"], "formed_tf": "4시간봉",
             "entry": plan["entry"], "stop": plan["stop"],
-            "target": plan["target"], "rr": round(plan["rr"], 2),
+            "target": plan["target"],
+            "rr": round(plan["rr"], 2) if plan["rr"] is not None else None,
             "dist_pct": round(dist_pct, 2), "daily_dir": ddir,
             "sr": strong_sr_list(daily, h4, price),
             "chart": [[c["t"], c["o"], c["h"], c["l"], c["c"]] for c in h4[-80:]],
@@ -556,13 +583,14 @@ def run_scan():
     btc_price = btc_daily[-1]["c"] if btc_daily else 0
 
     counts = {"total": total, "liquid": len(liquid), "checked": 0,
-              "ob": 0, "direction": 0, "untouched": 0, "rr": 0, "grade": 0,
+              "ob": 0, "untouched": 0, "shown": 0, "main": 0, "wait": 0,
               "errors": 0}
     candidates = []
-    # 요청을 나눠 보낸다: 20종목씩 묶어 처리하고 잠깐 쉰다
-    for i in range(0, len(liquid), 20):
-        batch = liquid[i:i + 20]
-        with ThreadPoolExecutor(max_workers=8) as pool:
+    # 요청 제한에 걸리지 않게 동시 요청을 줄이고(4개), 10종목씩 나눠 쉬면서 보낸다.
+    # 실패한 요청은 http_get_json이 간격을 늘려 재시도한다.
+    for i in range(0, len(liquid), 10):
+        batch = liquid[i:i + 10]
+        with ThreadPoolExecutor(max_workers=4) as pool:
             futures = {pool.submit(scan_symbol, s, p, btc_dir): s for s, p, _ in batch}
             for fut in as_completed(futures):
                 counts["checked"] += 1
@@ -571,23 +599,27 @@ def run_scan():
                 except Exception:
                     counts["errors"] += 1
                     continue
-                for key in ("ob", "direction", "untouched", "rr", "grade"):
+                for key in ("ob", "untouched", "shown", "main", "wait"):
                     if stages.get(key):
                         counts[key] += 1
                 candidates.extend(found)
-        if i + 20 < len(liquid):
-            time.sleep(0.3)
+        if i + 10 < len(liquid):
+            time.sleep(0.5)
 
-    # 같은 종목은 등급 높은 것 하나만
+    # 같은 종목·같은 방향은 등급 높은 것 하나만 (롱·숏은 둘 다 보여준다)
+    grade_rank = {"S": 0, "A": 1, "B": 2, "C": 3}
     best = {}
     for c in candidates:
-        cur = best.get(c["symbol"])
-        if cur is None or (c["grade"], c["score"]) > (cur["grade"], cur["score"]):
-            best[c["symbol"]] = c
-    # 전부 미터치 대기 종목이다. 등급 높은 순, 그다음 구간까지 가까운 순.
-    result = sorted(best.values(),
-                    key=lambda c: (0 if c["grade"] == "S" else 1,
-                                   -c["score"], abs(c["dist_pct"])))
+        key = (c["symbol"], c["direction"])
+        cur = best.get(key)
+        rank = (0 if c["tier"] == "main" else 1, grade_rank[c["grade"]],
+                -c["score"], abs(c["dist_pct"]))
+        if cur is None or rank < cur[0]:
+            best[key] = (rank, c)
+    # 메인 후보 먼저, 등급 높은 순, 그다음 구간까지 가까운 순.
+    result = [c for _rank, c in sorted(best.values(), key=lambda rc: rc[0])]
+    counts["main_candidates"] = sum(1 for c in result if c["tier"] == "main")
+    counts["wait_candidates"] = sum(1 for c in result if c["tier"] == "wait")
     return {
         "version": VERSION,
         "scanned_at": int(time.time() * 1000),
@@ -665,7 +697,9 @@ button:disabled{opacity:.5}
 .cards{display:flex;gap:12px;overflow-x:auto;padding-bottom:10px}
 .card{min-width:230px;background:#fff;border-radius:14px;padding:14px;box-shadow:0 1px 4px rgba(0,0,0,.08);cursor:pointer}
 .card.open{outline:3px solid #1f6feb;outline-offset:2px}
-.card.S{border:3px solid #f2b705}.card.A{border:3px solid #9db8d2}
+.card.S{border:3px solid #f2b705}.card.A{border:3px solid #9db8d2}.card.B,.card.C{border:3px solid #d5dbe2;opacity:.92}
+.warn{background:#fdecea;color:#b71c1c;border-radius:8px;padding:6px 8px;font-size:13px;font-weight:800;margin:8px 0}
+.section{font-size:17px;font-weight:800;margin:14px 0 8px}
 .sym{font-size:19px;font-weight:800;cursor:pointer;color:#1f6feb}
 .grade{font-weight:800}
 .long{color:#0a7d33;font-weight:800}.short{color:#c62828;font-weight:800}
@@ -681,7 +715,7 @@ canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:
 .pattern svg{display:block}
 </style></head><body>
 <h1>오더블록 검색기 <span style="font-size:13px;color:#5b6b7a">__VERSION__</span></h1>
-<div class="sub">아직 되돌아오지 않은 오더블록/FVG 구간을 미리 찾는 검색기입니다. 이미 되돌아와 터치했거나 진행 중인 종목은 제외합니다. 수익을 보장하지 않습니다.</div>
+<div class="sub">형성된 오더블록/FVG 중 아직 되돌아오지 않은 종목을 전부 보여줍니다. 메인 후보와 대기 후보(먼 거리·낮은 등급·손익비 부족·비트 반대 방향 경고)를 구분합니다. 이미 되돌아와 터치했거나 진행 중인 종목은 제외합니다. 수익을 보장하지 않습니다.</div>
 <div class="bar">
   <button id="scanBtn" onclick="scan(true)">지금 스캔</button>
   <button class="gray" onclick="checkUpdate()">업데이트 확인</button>
@@ -695,17 +729,18 @@ canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:
 <div class="manual">
 <h3>설명서 (규칙과 숫자 기준)</h3>
 <ul>
-<li><b>목적:</b> 오더블록/FVG가 형성됐지만 가격이 아직 그 구간까지 되돌아오지 않은 종목을 미리 찾습니다. 지정가를 걸어둘 자리를 찾는 것이 목적입니다.</li>
+<li><b>목적:</b> 오더블록/FVG가 형성된 종목은 스캔에 전부 뜹니다. 차트를 보고 돌아올 자리에 지정가를 걸어둘 수 있게 하기 위해서입니다. 아직 구간에 닿지 않은 구간만 보여주며, 이미 닿았거나 관통했거나 진행 중인 구간은 제외합니다.</li>
+<li><b>메인 후보와 대기 후보:</b> S·A등급 + 손익비 3:1 이상 + 비트·일봉 방향 일치 + 구간까지 10% 이내면 메인 후보입니다. 먼 구간, 낮은 등급(B·C), 손익비 3:1 미만, 비트 반대 방향, 일봉 반대 방향, 손절폭 좁음, 익절 자리 없음은 숨기지 않고 빨간 경고 이유를 붙여 아래 대기 후보 묶음으로 보여줍니다. 비트 반대 방향은 차단이 아니라 경고입니다. 지정가를 걸 때는 경고 이유를 먼저 보세요.</li>
 <li><b>시간봉:</b> 일봉으로 방향을 정하고, 4시간봉에서 오더블록 구간을 찾습니다.</li>
 <li><b>오더블록 구간:</b> 강하게 움직이기 직전 마지막 반대 캔들의 몸통 구간입니다. 강한 움직임은 3봉 안에 1.5×ATR 이상 이동, 몸통 0.8×ATR 이상인 캔들 포함으로 정했습니다.</li>
 <li><b>갭(FVG):</b> 강한 움직임 3봉 안에 갭이 있어야 합니다(롱은 상승 갭, 숏은 하락 갭). 갭이 없으면 후보에서 뺍니다.</li>
 <li><b>구조 돌파(BOS/CHoCH):</b> 강한 움직임이 직전 10봉 고점(롱)/저점(숏)을 종가로 넘어야 합니다.</li>
 <li><b>아직 안 온 구간만:</b> 형성 뒤 4시간봉·1시간봉 꼬리 터치가 한 번이라도 있었거나, 현재가가 이미 구간에 닿았거나 지나간 종목은 전부 제외합니다. 진입 신호가 발생해 진행 중인 종목도 올리지 않습니다. 이미 되돌아온 종목은 타이밍이 지난 것입니다.</li>
-<li><b>지정가 자리:</b> 카드의 진입가는 구간 상단(롱)/하단(숏) 지정가 자리, 손절가는 구간 반대편 밖, 익절가는 반대쪽 다음 고점/저점입니다. 구간까지 남은 거리(%)를 보고 지정가를 걸어둘지 판단하세요. 현재가에서 10% 넘게 먼 구간은 제외합니다.</li>
-<li><b>비트 차단:</b> 비트 하락이면 롱을 막고, 비트 상승이면 숏을 막습니다. 비트 방향은 일봉 종가와 20일선으로 정합니다.</li>
-<li><b>손익비:</b> 익절은 강한 움직임이 만든 고점/저점 너머의 다음 고점/저점, 손절은 구간 반대편 밖(0.1×ATR 여유). 손익비 3:1 미만은 제외합니다.</li>
+<li><b>지정가 자리:</b> 카드의 진입가는 구간 상단(롱)/하단(숏) 지정가 자리, 손절가는 구간 반대편 밖, 익절가는 반대쪽 다음 고점/저점입니다. 구간까지 남은 거리(%)를 보고 지정가를 걸어둘지 판단하세요. 10% 넘게 먼 구간도 숨기지 않고 "먼 구간" 경고를 붙여 대기 후보로 보여줍니다.</li>
+<li><b>비트 방향 경고:</b> 비트 하락인데 롱, 비트 상승인데 숏이면 숨기지 않고 "비트 반대 방향" 빨간 경고를 붙여 대기 후보로 보여줍니다. 비트 방향은 일봉 종가와 20일선으로 정합니다.</li>
+<li><b>손익비:</b> 익절은 강한 움직임이 만든 고점/저점 너머의 다음 고점/저점, 손절은 구간 반대편 밖(0.1×ATR 여유). 손익비 3:1 미만도 숨기지 않고 대기 후보로 보여줍니다.</li>
 <li><b>유동성:</b> 24시간 거래대금 300만 달러 이상 종목만 검사합니다.</li>
-<li><b>등급 (8점 만점):</b> 강한 움직임 2.5ATR 이상 2점(1.8ATR 이상 1점), 갭 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점, 일봉 방향 일치 2점(횡보 1점), 구간 나이 30봉 이내 1점, 손익비 4 이상 1점. <b>S등급 7점 이상, A등급 5~6점</b>만 가로로 나열합니다.</li>
+<li><b>등급 (8점 만점):</b> 강한 움직임 2.5ATR 이상 2점(1.8ATR 이상 1점), 갭 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점, 일봉 방향 일치 2점(횡보 1점), 구간 나이 30봉 이내 1점, 손익비 4 이상 1점. <b>S등급 7점 이상, A등급 5~6점</b>은 메인 후보로 가로 나열하고, <b>B등급 3~4점, C등급 2점 이하</b>는 대기 후보 묶음으로 보여줍니다.</li>
 <li><b>리스크:</b> 하루 한 번, 리스크 10% 기준. 손절 손실 15,000원을 기준으로 수량을 계산합니다.</li>
 <li><b>패턴 배지 (참고 표시):</b> 구간 형성 뒤 조정 모양을 이름과 작은 그림으로 표시합니다. 조정 봉 6개 이상일 때만 판정합니다. 유동성 쓸기는 조정 중 스윙 저점(롱)/고점(숏)을 꼬리가 0.1×ATR 이상 찌르고 종가가 안쪽으로 돌아온 경우, 하락 깃발(숏은 상승 깃발)은 종가 기울기가 반대 방향이고 앞 절반 대비 뒤 절반 고점·저점 평균이 둘 다 0.3×ATR 이상 같은 방향으로 움직인 기울어진 채널, 박스 횡보는 기울기 총변화 0.5×ATR 미만·고점/저점 평균 차이 0.3×ATR 미만·범위 0.8~3.5×ATR인 경우입니다. 판정 안 되면 배지를 붙이지 않습니다. <b>배지는 참고 표시일 뿐 등급·점수·후보 선정을 바꾸지 않으며, 패턴별 우위는 표본이 작아 확정할 수 없습니다.</b></li>
 <li><b>주의:</b> 영상에서 본 오더블록 주장은 아직 검증되지 않았습니다. 이 검색기는 조건에 맞는 후보를 찾아주는 역할만 합니다. 최종 판단은 직접 차트를 보고 하세요. 수익을 보장하지 않습니다.</li>
@@ -761,32 +796,44 @@ function render(){
   const d=DATA, c=d.counts;
   const btc=document.getElementById('btc');
   btc.className='btc '+d.btc_dir;
-  let block = d.btc_dir==='down' ? '비트 하락이라 롱은 차단됩니다' :
-              d.btc_dir==='up' ? '비트 상승이라 숏은 차단됩니다' : '비트 횡보라 양쪽 모두 봅니다';
+  let block = d.btc_dir==='down' ? '비트 하락이라 롱은 빨간 경고와 함께 대기 후보로 보입니다' :
+              d.btc_dir==='up' ? '비트 상승이라 숏은 빨간 경고와 함께 대기 후보로 보입니다' : '비트 횡보라 양쪽 모두 봅니다';
   btc.textContent='비트코인 방향: '+dirKo(d.btc_dir)+' ('+fmt(d.btc_price)+' USDT) — '+block;
   document.getElementById('meta').innerHTML=
     '검사 기준: 24시간 거래대금 300만 달러 이상 · 전체 '+c.total+'종목 중 기준 통과 '+c.liquid+'종목, 실제 검사 '+c.checked+'종목'+
     (c.errors?' (조회 실패 '+c.errors+'종목)':'')+'<br>'+
-    '단계별 숫자: 오더블록+갭+구조돌파 '+c.ob+'종목 → 일봉·비트 방향 통과 '+c.direction+'종목 → 아직 되돌아오지 않은 구간 '+c.untouched+
-    '종목 → 손익비 3:1 이상 '+c.rr+'종목 → S·A등급 '+c.grade+'종목<br>'+
+    '단계별 숫자: 오더블록+갭+구조돌파 형성 '+c.ob+'종목 → 아직 닿지 않은 구간 '+c.untouched+
+    '종목 → 화면 표시 '+c.shown+'종목 (메인 후보 '+c.main_candidates+'개 · 대기 후보 '+c.wait_candidates+'개)<br>'+
     '리스크 기준: 하루 한 번 · 리스크 10% · 손절 손실 15,000원 기준';
   const wrap=document.getElementById('cards');
   if(!d.candidates.length){
-    wrap.innerHTML='<div class="meta">지금은 S·A등급 후보가 없습니다. 위 단계별 숫자를 보면 어디서 걸러졌는지 알 수 있어요. 억지로 진입하지 않는 것도 매매입니다.</div>';
+    wrap.innerHTML='<div class="meta">지금은 형성된 오더블록/FVG 중 아직 닿지 않은 구간이 없습니다. 위 단계별 숫자를 보면 어디서 걸러졌는지 알 수 있어요. 이미 닿은 종목은 보여주지 않습니다.</div>';
     document.getElementById('detail').innerHTML=''; return;
   }
-  wrap.innerHTML=d.candidates.map((x,i)=>`
+  const cardHtml=(x,i)=>`
     <div class="card ${x.grade}${OPEN===i?' open':''}" onclick="toggle(${i})" role="button" aria-expanded="${OPEN===i}">
       <div class="sym">${x.symbol.replace('USDT','')}</div>
       <div><span class="grade">${x.grade}등급</span> (${x.score}/8점) · <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span></div>
       ${patternBadge(x)?'<div>'+patternBadge(x)+'</div>':''}
+      ${x.wait_reasons && x.wait_reasons.length?'<div class="warn">⚠ '+x.wait_reasons.join(' · ')+'</div>':''}
       <div class="trig">아직 안 옴 · 구간까지 ${x.dist_pct}%</div>
       <div>현재가 ${fmt(x.price)}</div>
-      <div>지정가 진입 ${fmt(x.entry)} · 손절 ${fmt(x.stop)} · 익절 ${fmt(x.target)}</div>
+      <div>지정가 진입 ${fmt(x.entry)} · 손절 ${fmt(x.stop)} · 익절 ${x.target?fmt(x.target):'자리 없음'}</div>
       <div>구간 ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)}</div>
-      <div>손익비 ${x.rr} : 1</div>
+      <div>손익비 ${x.rr!==null&&x.rr!==undefined?x.rr+' : 1':'계산 불가'}</div>
       <div style="color:#1f6feb;font-size:13px;font-weight:800">${OPEN===i?'분석 펼쳐짐 · 다시 누르면 닫힙니다 ▲':'카드 누르면 분석 펼쳐집니다 ▼'}</div>
-    </div>`).join('');
+    </div>`;
+  const main=d.candidates.map((x,i)=>({x,i})).filter(o=>o.x.tier==='main');
+  const wait=d.candidates.map((x,i)=>({x,i})).filter(o=>o.x.tier!=='main');
+  let html='';
+  html+='<div class="section">메인 후보 '+main.length+'개 (S·A등급 · 손익비 3:1 이상 · 방향 일치)</div>';
+  html+= main.length? '<div class="cards">'+main.map(o=>cardHtml(o.x,o.i)).join('')+'</div>'
+                     : '<div class="meta">메인 후보는 없습니다. 아래 대기 후보에서 차트 보고 지정가 자리를 판단하세요.</div>';
+  html+='<div class="section">대기 후보 '+wait.length+'개 (형성됐지만 먼 거리·낮은 등급·손익비 부족·반대 방향 경고)</div>';
+  html+= wait.length? '<div class="cards">'+wait.map(o=>cardHtml(o.x,o.i)).join('')+'</div>'
+                     : '<div class="meta">대기 후보도 없습니다.</div>';
+  wrap.innerHTML=html;
+  wrap.className='';
   if(OPEN!==null && d.candidates[OPEN]) showDetail(OPEN);
   else document.getElementById('detail').innerHTML='';
 }
@@ -812,7 +859,8 @@ function showDetail(i){
     <div>현재 가격: ${fmt(x.price)} USDT · 일봉 방향: ${dirKo(x.daily_dir)} · 상태: 아직 되돌아오지 않음 (구간까지 ${x.dist_pct}%)</div>
     <div>오더블록 구간: ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)} (형성: ${x.formed_tf}, ${timeKo(x.formed_time)})</div>
     <div>갭(FVG) 구간: ${fmt(x.gap_low)} ~ ${fmt(x.gap_high)}</div>
-    <div>진입가 ${fmt(x.entry)} · 손절가 ${fmt(x.stop)} · 익절가 ${fmt(x.target)} (반대쪽 유동성) · 손익비 ${x.rr} : 1</div>
+    ${x.wait_reasons && x.wait_reasons.length?'<div class="warn">⚠ 대기 후보 이유: '+x.wait_reasons.join(' · ')+' — 지정가 걸기 전에 먼저 확인하세요</div>':''}
+    <div>진입가 ${fmt(x.entry)} · 손절가 ${fmt(x.stop)} · 익절가 ${x.target?fmt(x.target)+' (반대쪽 유동성)':'자리 없음'} · 손익비 ${x.rr!==null&&x.rr!==undefined?x.rr+' : 1':'계산 불가'}</div>
     <div>리스크: 하루 한 번 · 리스크 10% · 손절 손실 15,000원 기준이면 수량 약 ${qty.toFixed(4)}개 (손절 거리 ${riskPct.toFixed(2)}%)</div>
     <canvas id="chart" width="760" height="260"></canvas>
     <div style="font-size:12px;color:#5b6b7a">차트: 4시간봉 최근 80봉 · 노란 띠=오더블록 구간, 청록 띠=갭, 선=진입/손절/익절</div>
@@ -853,7 +901,7 @@ function drawChart(x){
   const cv=document.getElementById('chart'); if(!cv) return;
   const ctx=cv.getContext('2d'), W=cv.width, H=cv.height;
   const data=x.chart; if(!data.length) return;
-  let lo=Math.min(...data.map(c=>c[3]),x.stop,x.ob_low,x.gap_low,x.entry), hi=Math.max(...data.map(c=>c[2]),x.target,x.ob_high,x.gap_high,x.entry);
+  let lo=Math.min(...data.map(c=>c[3]),x.stop,x.ob_low,x.gap_low,x.entry), hi=Math.max(...data.map(c=>c[2]),x.ob_high,x.gap_high,x.entry); if(x.target){lo=Math.min(lo,x.target);hi=Math.max(hi,x.target);}
   const pad=(hi-lo)*0.05||1; lo-=pad; hi+=pad;
   const Y=p=>H-(p-lo)/(hi-lo)*H;
   ctx.clearRect(0,0,W,H);
@@ -894,7 +942,7 @@ function drawChart(x){
     if(ly>H-4){ly=H-4; while(usedLabelY.some(u=>Math.abs(u-ly)<13)) ly-=13;}
     usedLabelY.push(ly);
     ctx.fillStyle=color;ctx.font='11px sans-serif';ctx.fillText(label+' '+fmt(p),plotW+6,ly);};
-  line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); line(x.target,'#51cf66','익절');
+  line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); if(x.target) line(x.target,'#51cf66','익절');
 }
 
 async function copySymbol(i){
@@ -911,7 +959,7 @@ async function copyAnalysis(i){
     (x.direction==='long'?'롱':'숏')+' '+x.grade+'등급 ('+x.score+'/8점) · '+'아직 되돌아오지 않음 · 구간까지 '+x.dist_pct+'%'+(x.pattern?' · 조정 패턴 '+x.pattern.label+' (참고 표시)':''),
     '오더블록 구간 '+fmt(x.ob_low)+' ~ '+fmt(x.ob_high)+' (형성 '+x.formed_tf+' '+timeKo(x.formed_time)+')',
     '갭(FVG) '+fmt(x.gap_low)+' ~ '+fmt(x.gap_high),
-    '지정가 진입가 '+fmt(x.entry)+' · 손절가 '+fmt(x.stop)+' · 익절가 '+fmt(x.target)+' · 손익비 '+x.rr+' : 1',
+    '지정가 진입가 '+fmt(x.entry)+' · 손절가 '+fmt(x.stop)+' · 익절가 '+(x.target?fmt(x.target):'자리 없음')+' · 손익비 '+(x.rr!==null&&x.rr!==undefined?x.rr+' : 1':'계산 불가')+(x.wait_reasons&&x.wait_reasons.length?' · ⚠ '+x.wait_reasons.join(' · '):''),
     '비트 방향 '+dirKo(DATA.btc_dir)+' · 일봉 방향 '+dirKo(x.daily_dir),
     '리스크: 하루 한 번, 리스크 10%, 손절 손실 15,000원 기준',
     '강한 지지·저항: '+x.sr.map(s=>s.kind+' '+fmt(s.price)+' ('+s.tf+', 터치 '+s.touches+'회, '+s.dist_pct.toFixed(2)+'%)').join(' / '),
