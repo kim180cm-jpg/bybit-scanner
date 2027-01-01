@@ -221,6 +221,49 @@ def main():
     assert "분석 복사" in s.PAGE and "현재 가격" in s.PAGE
     ok.append("복사 기능: 종목명 복사·분석 복사 버튼 존재 확인")
 
+    # 19) 패턴 배지 판정: 하락 깃발 / 박스 횡보 / 유동성 쓸기 / 판정 없음
+    def zone_long():
+        return {"direction": "long", "formation_end": 0, "atr": 1.0}
+    def adj_candles(rows):
+        # rows: (고점, 저점, 종가) 목록. 앞에 형성 봉 1개를 둔다.
+        out = [candle(0, 100, 100.5, 99.5, 100)]
+        for k, (h, l, c) in enumerate(rows):
+            out.append(candle((k + 1) * 4 * 3600_000, c, h, l, c))
+        return out
+    # 하락 깃발: 고점·저점이 같이 내려가는 기울어진 채널
+    flag_rows = [(110, 108, 109), (109.5, 107.5, 108.5), (109, 107, 108),
+                 (108.5, 106.5, 107.5), (108, 106, 107), (107.5, 105.5, 106.5),
+                 (107, 105, 106), (106.5, 104.5, 105.5)]
+    p = s.classify_pattern(adj_candles(flag_rows), zone_long())
+    assert p and p["key"] == "flag" and p["label"] == "하락 깃발", p
+    # 박스 횡보: 고점·저점 평평, 범위 2.0
+    box_rows = [(110, 108, 109), (110.1, 108.1, 108.6), (109.9, 107.9, 109.4),
+                (110, 108, 108.7), (110.1, 108.1, 109.3), (109.9, 107.9, 108.8),
+                (110, 108, 109.2), (110.1, 108.1, 108.9)]
+    p = s.classify_pattern(adj_candles(box_rows), zone_long())
+    assert p and p["key"] == "box" and p["label"] == "박스 횡보", p
+    # 유동성 쓸기: 스윙 저점 105를 꼬리로 찌르고 종가 회복
+    sweep_rows = [(110, 107, 109), (109, 106, 107), (108, 105, 106),
+                  (107, 105.8, 106.5), (107.5, 106, 107), (107, 104.5, 106.8),
+                  (108, 106.5, 107.5), (108.5, 107, 108)]
+    p = s.classify_pattern(adj_candles(sweep_rows), zone_long())
+    assert p and p["key"] == "sweep" and p["label"] == "유동성 쓸기", p
+    # 조정 봉 부족(6개 미만)이면 판정 없음
+    assert s.classify_pattern(adj_candles(flag_rows[:4]), zone_long()) is None
+    # 숏 상승 깃발: 고점·저점이 같이 올라감
+    short_rows = [(92, 90, 91), (92.5, 90.5, 91.5), (93, 91, 92),
+                  (93.5, 91.5, 92.5), (94, 92, 93), (94.5, 92.5, 93.5),
+                  (95, 93, 94), (95.5, 93.5, 94.5)]
+    p = s.classify_pattern(adj_candles(short_rows),
+                           {"direction": "short", "formation_end": 0, "atr": 1.0})
+    assert p and p["key"] == "flag" and p["label"] == "상승 깃발", p
+    ok.append("패턴 배지: 하락 깃발·박스 횡보·유동성 쓸기·숏 상승 깃발 판정, 봉 부족 시 배지 없음 확인")
+
+    # 20) 배지 그림과 복사 글 패턴 이름이 화면 코드에 있음
+    assert "patternBadge" in s.PAGE and "조정 패턴" in s.PAGE
+    assert "패턴 배지 (참고 표시)" in s.PAGE
+    ok.append("패턴 배지 표시: 이름+그림 배지와 설명서 기준 존재 확인")
+
     for line in ok:
         print("PASS", line)
     print("전체 점검 통과 (%d개)" % len(ok))
