@@ -1,6 +1,6 @@
 {
-  "version": "v2027.01.01.7",
+  "version": "v2027.01.01.8",
   "scanner_url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/scanner.py",
-  "sha256": "32e8ba823e6adc0056299e8dfa168dff24ccb412cb597e515899a9ab031fef72",
-  "notes": "패턴 배지 추가: 구간 형성 뒤 조정 모양을 하락/상승 깃발, 박스 횡보, 유동성 쓸기로 판정해 이름과 작은 그림으로 표시합니다. 참고 표시일 뿐 등급·후보 선정·진입 신호는 바뀌지 않습니다."
+  "sha256": "c45a574730c7409644b383dbce361f8b031f9922ad781d89c73d3e0f8419c4ce",
+  "notes": "아직 되돌아오지 않은 오더블록/FVG 구간만 후보로 올립니다. 이미 터치했거나 진행 중인 종목은 제외하고, 카드에 구간까지 거리와 지정가 자리를 보여줍니다."
 }
