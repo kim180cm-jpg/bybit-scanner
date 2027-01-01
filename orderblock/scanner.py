@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.5"
+VERSION = "v2027.01.01.6"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -121,7 +121,7 @@ def detect_order_blocks(candles):
         return zones
     atrs = atr_series(candles)
     n = len(candles)
-    for i in range(10, n - 4):
+    for i in range(20, n - 4):
         c = candles[i]
         a = atrs[i]
         if a <= 0:
@@ -130,13 +130,19 @@ def detect_order_blocks(candles):
         # ---- 롱 오더블록: 강하게 오르기 직전 마지막 하락 캔들 ----
         if c["c"] < c["o"] and window[0]["c"] > window[0]["o"]:
             ob_high, ob_low = c["o"], c["c"]  # 몸통 구간
-            prior_high = max(x["h"] for x in candles[i - 10:i])
+            prior_high = max(x["h"] for x in candles[i - 20:i])
             max_close = max(x["c"] for x in window)
-            displacement = max_close - ob_low
-            bos = max_close > prior_high  # 구조 돌파
+            # 강한 움직임은 구간 위쪽 끝에서 잰다 (구간 높이까지 세면 부풀려진다)
+            displacement = max_close - ob_high
+            bos = max_close > prior_high  # 구조 돌파: 직전 20봉 고점 종가 돌파
             gap = find_fvg(candles, i + 1, i + 3, "long")  # 강한 움직임 3봉 안의 갭
             strong_body = any(x["c"] > x["o"] and (x["c"] - x["o"]) >= 0.8 * a for x in window)
-            if bos and gap and displacement >= 1.5 * a and strong_body:
+            # 형성 3봉이 전부 구간 위에서 마감해야 한다. 한 봉이라도 구간 안에
+            # 마감하면 아직 구간을 못 벗어난 것이라 오더블록으로 보지 않는다.
+            clean = all(x["c"] > ob_high for x in window)
+            gap_ok = bool(gap) and (gap[1] - gap[0]) >= 0.15 * a
+            height_ok = 0.25 * a <= (ob_high - ob_low) <= 2.5 * a
+            if bos and gap_ok and displacement >= 1.5 * a and strong_body and clean and height_ok:
                 zones.append({
                     "direction": "long", "index": i, "time": c["t"],
                     "ob_high": ob_high, "ob_low": ob_low,
@@ -150,13 +156,16 @@ def detect_order_blocks(candles):
         # ---- 숏 오더블록: 강하게 내리기 직전 마지막 양봉 ----
         if c["c"] > c["o"] and window[0]["c"] < window[0]["o"]:
             ob_high, ob_low = c["c"], c["o"]
-            prior_low = min(x["l"] for x in candles[i - 10:i])
+            prior_low = min(x["l"] for x in candles[i - 20:i])
             min_close = min(x["c"] for x in window)
-            displacement = ob_high - min_close
+            displacement = ob_low - min_close
             bos = min_close < prior_low
             gap = find_fvg(candles, i + 1, i + 3, "short")  # 강한 움직임 3봉 안의 갭
             strong_body = any(x["c"] < x["o"] and (x["o"] - x["c"]) >= 0.8 * a for x in window)
-            if bos and gap and displacement >= 1.5 * a and strong_body:
+            clean = all(x["c"] < ob_low for x in window)
+            gap_ok = bool(gap) and (gap[1] - gap[0]) >= 0.15 * a
+            height_ok = 0.25 * a <= (ob_high - ob_low) <= 2.5 * a
+            if bos and gap_ok and displacement >= 1.5 * a and strong_body and clean and height_ok:
                 zones.append({
                     "direction": "short", "index": i, "time": c["t"],
                     "ob_high": ob_high, "ob_low": ob_low,
@@ -228,28 +237,47 @@ def classify_zone(zone, candles4h, candles1h):
 
 
 def pivot_levels(candles, kind):
-    """고점/저점 피벗(양쪽 2봉보다 높거나 낮은 자리) 목록."""
+    """고점/저점 피벗(양쪽 2봉보다 높거나 낮은 자리) 목록. (가격, 시각, 봉번호)"""
     out = []
     for i in range(2, len(candles) - 2):
         c = candles[i]
         if kind == "high" and c["h"] == max(x["h"] for x in candles[i - 2:i + 3]):
-            out.append((c["h"], c["t"]))
+            out.append((c["h"], c["t"], i))
         if kind == "low" and c["l"] == min(x["l"] for x in candles[i - 2:i + 3]):
-            out.append((c["l"], c["t"]))
+            out.append((c["l"], c["t"], i))
     return out
 
 
-def opposite_liquidity(candles, direction, entry):
-    """익절 자리: 반대쪽 유동성 = 다음 고점(롱)/다음 저점(숏)."""
+def opposite_liquidity(candles, direction, entry, zone=None):
+    """익절 자리: 반대쪽 유동성 = 다음 고점(롱)/다음 저점(숏).
+
+    구간 형성 뒤에 생긴 가장 가까운 고점/저점을 먼저 본다. 형성 전 자리만
+    보면 구간 바로 옆의 자잘한 고저점이 익절로 잡히고, 반대로 먼 자리만
+    보면 손익비가 부풀려진다. 형성 전 자리는 강한 움직임이 만든 극값
+    너머에 있을 때만 후보로 넣는다.
+    """
+    kind = "high" if direction == "long" else "low"
+    pivots = pivot_levels(candles, kind)
+    after = zone.get("formation_end", -1) if zone else -1
+    extreme = zone.get("extreme") if zone else None
+    cands = []
+    for price, _t, idx in pivots:
+        if direction == "long" and price <= entry * 1.001:
+            continue
+        if direction == "short" and price >= entry * 0.999:
+            continue
+        if idx > after:
+            cands.append(price)
+        elif extreme is not None and (
+            (direction == "long" and price > extreme)
+            or (direction == "short" and price < extreme)
+        ):
+            cands.append(price)
+    if cands:
+        return min(cands) if direction == "long" else max(cands)
     if direction == "long":
-        cands = [p for p, _ in pivot_levels(candles, "high") if p > entry * 1.001]
-        if cands:
-            return min(cands)
         recent_max = max(x["h"] for x in candles[-100:])
         return recent_max if recent_max > entry else None
-    cands = [p for p, _ in pivot_levels(candles, "low") if p < entry * 0.999]
-    if cands:
-        return max(cands)
     recent_min = min(x["l"] for x in candles[-100:])
     return recent_min if recent_min < entry else None
 
@@ -257,9 +285,9 @@ def opposite_liquidity(candles, direction, entry):
 def strong_sr_list(daily, h4, price):
     """강한 지지·저항 목록: 가격, 형성 타임프레임, 터치 횟수, 거리%."""
     raw = []
-    for p, _ in pivot_levels(daily, "high") + pivot_levels(daily, "low"):
+    for p, _t, _i in pivot_levels(daily, "high") + pivot_levels(daily, "low"):
         raw.append((p, "일봉"))
-    for p, _ in pivot_levels(h4, "high") + pivot_levels(h4, "low"):
+    for p, _t, _i in pivot_levels(h4, "high") + pivot_levels(h4, "low"):
         raw.append((p, "4시간봉"))
     # 0.5% 이내로 가까운 가격은 하나로 묶고 터치 횟수로 센다
     clusters = []
@@ -315,27 +343,25 @@ def grade_zone(zone, rr, daily_dir, age_bars):
 def plan_trade(zone, candles4h, current_price, state):
     """진입/손절/익절/손익비 계산. 손익비 3:1 미만이면 None."""
     a = zone["atr"]
+    # 익절 자리는 진입가 너머 가장 가까운 고점/저점이다. 가까운 저항을
+    # 건너뛰고 먼 고점을 잡으면 손익비가 부풀려져 가짜 S등급이 된다.
     if zone["direction"] == "long":
         entry = current_price if state == "triggered" else zone["ob_high"]
-        stop = zone["ob_low"] - 0.1 * a
-        # 익절 자리: 강한 상승이 만든 고점 너머 다음 고점. 구간 바로 위
-        # 작은 고점(구조 돌파 자리)을 익절로 잡으면 손익비가 늘 모자란다.
-        extreme = zone.get("extreme") or max(entry, current_price)
-        target = opposite_liquidity(candles4h, "long", max(entry, current_price, extreme))
-        if not target and extreme > entry:
-            target = extreme
+        stop = zone["ob_low"] - max(0.1 * a, entry * 0.001)
+        target = opposite_liquidity(candles4h, "long", entry, zone)
         if not target or entry <= stop:
+            return None
+        # 손절폭이 0.35xATR보다 좁으면 흔들림에 바로 걸리는 자리라 제외
+        if entry - stop < 0.35 * a:
             return None
         rr = (target - entry) / (entry - stop)
     else:
         entry = current_price if state == "triggered" else zone["ob_low"]
-        stop = zone["ob_high"] + 0.1 * a
-        # 익절 자리: 강한 하락이 만든 저점 너머 다음 저점 (롱과 대칭)
-        extreme = zone.get("extreme") or min(entry, current_price)
-        target = opposite_liquidity(candles4h, "short", min(entry, current_price, extreme))
-        if not target and extreme < entry:
-            target = extreme
+        stop = zone["ob_high"] + max(0.1 * a, entry * 0.001)
+        target = opposite_liquidity(candles4h, "short", entry, zone)
         if not target or stop <= entry:
+            return None
+        if stop - entry < 0.35 * a:
             return None
         rr = (entry - target) / (stop - entry)
     if rr < MIN_RR:
@@ -427,9 +453,17 @@ def scan_symbol(symbol, price, btc_dir):
         if state == "used":
             continue
         stages["untouched"] = True
+        # 오래된 구간(4시간봉 60개=10일 초과)은 힘이 약해 제외한다
+        if len(h4) - 1 - zone["index"] > 60:
+            continue
         plan = plan_trade(zone, h4, price, state)
         if not plan:
             continue
+        # 대기 구간이 현재가에서 10% 넘게 멀면 지금 볼 후보가 아니다
+        if state == "waiting":
+            edge0 = zone["ob_high"] if zone["direction"] == "long" else zone["ob_low"]
+            if price and abs(edge0 - price) / price > 0.10:
+                continue
         stages["rr"] = True
         age = len(h4) - 1 - zone["index"]
         grade, score = grade_zone(zone, plan["rr"], ddir, age)
@@ -449,6 +483,7 @@ def scan_symbol(symbol, price, btc_dir):
             "dist_pct": round(dist_pct, 2), "daily_dir": ddir,
             "sr": strong_sr_list(daily, h4, price),
             "chart": [[c["t"], c["o"], c["h"], c["l"], c["c"]] for c in h4[-80:]],
+            "chart_from": max(0, len(h4) - 80), "zone_index": zone["index"],
         })
     return out, stages
 
@@ -696,6 +731,10 @@ function showDetail(i){
   document.getElementById('detail').innerHTML=`
   <div class="detail open">
     <div style="font-size:20px;font-weight:800">${x.symbol} <span class="${x.direction}">${x.direction==='long'?'롱':'숏'}</span> ${x.grade}등급 (${x.score}/8점)</div>
+    <div style="margin:8px 0;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="gray" id="copySym${i}" onclick="copySymbol(${i})">종목명 복사</button>
+      <button class="gray" onclick="copyAnalysis(${i})">분석 복사</button>
+    </div>
     <div>현재 가격: ${fmt(x.price)} USDT · 일봉 방향: ${dirKo(x.daily_dir)} · 상태: ${x.state==='triggered'?'진입 신호 (다음 1시간봉 시가)':'구간 대기 중 (아직 터치 안 함)'}</div>
     <div>오더블록 구간: ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)} (형성: ${x.formed_tf}, ${timeKo(x.formed_time)})</div>
     <div>갭(FVG) 구간: ${fmt(x.gap_low)} ~ ${fmt(x.gap_high)}</div>
@@ -747,8 +786,10 @@ function drawChart(x){
   // 오른쪽 여백에 가격 라벨을 작게 둔다. 캔들 영역(plotW)을 침범하지 않는다.
   const plotW=W-96;
   // 갭(청록) 띠는 캔들 아래에 옅게
+  const bw0=plotW/data.length;
+  const zoneX=Math.max(0,((x.zone_index||0)-(x.chart_from||0))*bw0);
   ctx.fillStyle='rgba(0,200,220,.22)';
-  ctx.fillRect(0,Y(x.gap_high),plotW,Math.max(3,Y(x.gap_low)-Y(x.gap_high)));
+  ctx.fillRect(zoneX,Y(x.gap_high),plotW-zoneX,Math.max(3,Y(x.gap_low)-Y(x.gap_high)));
   const bw=plotW/data.length;
   data.forEach((c,idx)=>{
     const up=c[4]>=c[1]; ctx.strokeStyle=up?'#2ecc71':'#e74c3c'; ctx.fillStyle=ctx.strokeStyle;
@@ -760,17 +801,17 @@ function drawChart(x){
   // 오더블록 구간(노란 띠): 구간이 얇아도 최소 10px 두께 보장, 캔들 위에 진하게 + 테두리 + 라벨
   const obTop=Y(x.ob_high), obBot=Y(x.ob_low), obMid=(obTop+obBot)/2;
   const obH=Math.max(10,obBot-obTop), obY=Math.min(H-obH,Math.max(0,obMid-obH/2));
-  ctx.fillStyle='rgba(250,204,21,.45)'; ctx.fillRect(0,obY,plotW,obH);
+  ctx.fillStyle='rgba(250,204,21,.45)'; ctx.fillRect(zoneX,obY,plotW-zoneX,obH);
   ctx.strokeStyle='#f59e0b'; ctx.lineWidth=2; ctx.setLineDash([]);
-  ctx.beginPath(); ctx.moveTo(0,obY); ctx.lineTo(plotW,obY); ctx.moveTo(0,obY+obH); ctx.lineTo(plotW,obY+obH); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(zoneX,obY); ctx.lineTo(plotW,obY); ctx.moveTo(zoneX,obY+obH); ctx.lineTo(plotW,obY+obH); ctx.stroke();
   ctx.lineWidth=1;
   // 구간/갭 이름은 띠 안쪽 작은 글씨 한 번만, 상자 없이 반투명하게
   ctx.font='11px sans-serif';
   ctx.fillStyle='rgba(253,224,71,.85)';
-  ctx.fillText('오더블록',6,obY+obH/2+4);
+  ctx.fillText('오더블록',zoneX+6,obY+obH/2+4);
   ctx.fillStyle='rgba(34,211,238,.8)';
   const gapMidY=(Y(x.gap_high)+Y(x.gap_low))/2;
-  if(Math.abs(gapMidY-(obY+obH/2))>14) ctx.fillText('갭',6,Math.min(H-4,Math.max(12,gapMidY+4)));
+  if(Math.abs(gapMidY-(obY+obH/2))>14) ctx.fillText('갭',zoneX+6,Math.min(H-4,Math.max(12,gapMidY+4)));
   const usedLabelY=[];
   const line=(p,color,label)=>{ctx.strokeStyle=color;ctx.setLineDash([6,4]);
     ctx.beginPath();ctx.moveTo(0,Y(p));ctx.lineTo(plotW,Y(p));ctx.stroke();ctx.setLineDash([]);
@@ -782,6 +823,13 @@ function drawChart(x){
   line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); line(x.target,'#51cf66','익절');
 }
 
+async function copySymbol(i){
+  const x=DATA.candidates[i];
+  try{ await navigator.clipboard.writeText(x.symbol); }
+  catch(e){ prompt('종목명을 복사하세요', x.symbol); return; }
+  const b=document.getElementById('copySym'+i);
+  if(b){ const old=b.textContent; b.textContent='복사됐어요'; setTimeout(()=>b.textContent=old,2000); }
+}
 async function copyAnalysis(i){
   const x=DATA.candidates[i];
   const text=[
