@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """합성 데이터 점검: 롱·숏 오더블록 탐지, 갭 조건, 미터치 제외, 진입 신호,
-손익비 제외, 비트 방향 차단, 계산기 숫자."""
+손익비 제외, 비트 방향 차단, 계산기 숫자.
+핵심: 아직 되돌아오지 않은 구간만 후보, 이미 터치/진행 중은 제외."""
 import scanner as s
 
 
@@ -137,28 +138,35 @@ def main():
     assert s.classify_zone(zs, touched_s, []) == "used"
     ok.append("숏 미터치 판정: 미터치 waiting, 꼬리 터치한 구간 used 제외 확인")
 
-    # 11) 숏 진입 신호: 구간 터치 후 1시간봉이 구간 아래(100 미만)에서 마감
+    # 11) 이미 되돌아온 구간은 제외: 터치 후 1시간봉 마감 확인이 끝난
+    #     진행 중 종목도 후보가 아니다 (타이밍 지난 자리)
     trig_s = list(cs_s)
     trig_s.append(candle(999 * 4 * 3600_000, 99, 100.1, 98.5, 99.5))
-    h1_s = [candle(i * 3600_000, 99.5, 100.1, 99.2, 99.8) for i in range(3)]
-    h1_s.append(candle(9 * 3600_000, 99.8, 100.0, 99.0, 99.5))  # 구간 아래 마감
-    assert s.classify_zone(zs, trig_s, h1_s) == "triggered"
-    ok.append("숏 진입 신호: 터치 후 1시간봉 구간 아래 마감 = triggered 확인")
+    assert s.classify_zone(zs, trig_s, []) == "used"
+    # 1시간봉 꼬리 터치만 있어도 제외 (형성 완료 이후 봉)
+    complete_ms = zs["time"] + 16 * 3600_000
+    h1_touch = [candle(complete_ms, 99.5, 100.1, 99.2, 99.8)]
+    assert s.classify_zone(zs, cs_s, h1_touch) == "used"
+    # 현재가가 이미 구간에 닿았으면 제외, 아직 안 왔으면 waiting
+    assert s.classify_zone(z, cs, [], price=100.0) == "used"
+    assert s.classify_zone(z, cs, [], price=105.0) == "waiting"
+    assert s.classify_zone(zs, cs_s, [], price=100.0) == "used"
+    assert s.classify_zone(zs, cs_s, [], price=95.0) == "waiting"
+    ok.append("아직 안 온 구간만: 터치/1시간봉 터치/현재가 도달 구간 전부 제외 확인")
 
-    # 12) 숏 손익비: 대기·진입 신호 모두 3:1 이상 통과, 3:1 미만 제외
+    # 12) 지정가 계획: 진입가는 현재가가 아니라 구간 끝(지정가 자리)
     plan_s = s.plan_trade(zs, cs_s, 95, "waiting")
-    assert plan_s and plan_s["rr"] >= 3 and plan_s["stop"] > zs["ob_high"], plan_s
-    plan_st = s.plan_trade(zs, cs_s, 99.5, "triggered")
-    assert plan_st and plan_st["rr"] >= 3, plan_st
+    assert plan_s and plan_s["entry"] == zs["ob_low"] and plan_s["rr"] >= 3, plan_s
+    plan_l = s.plan_trade(z, cs, 105, "waiting")
+    assert plan_l and plan_l["entry"] == z["ob_high"], plan_l
     far_s = dict(zs, ob_low=95.2, ob_high=96.0, extreme=94.5)
     assert s.plan_trade(far_s, cs_s, 95, "waiting") is None
-    ok.append("숏 손익비: 대기 %.2f:1 / 진입 신호 %.2f:1 통과, 3:1 미만 제외 확인"
-              % (plan_s["rr"], plan_st["rr"]))
+    ok.append("지정가 자리: 진입가=구간 끝, 손익비 3:1 미만 제외 확인")
 
-    # 13) 롱 진입 신호 손익비도 같은 기준 통과
-    plan_lt = s.plan_trade(z, cs, 100.5, "triggered")
-    assert plan_lt and plan_lt["rr"] >= 3, plan_lt
-    ok.append("롱 진입 신호 손익비: %.2f:1 통과 확인" % plan_lt["rr"])
+    # 13) 구간까지 거리 계산 (스캔 경로): 현재가 95, 숏 구간 하단 100 -> +5.26%
+    dist = (zs["ob_low"] - 95) / 95 * 100
+    assert abs(dist - 5.263) < 0.01, dist
+    ok.append("거리 계산: 구간까지 남은 거리 %% 표시 확인")
 
     # 14) 비트 상승이면 숏 차단, 비트 하락/횡보면 숏 후보 표시 (스캔 경로 전체)
     daily_down = [candle(i * 86400_000, 200 - i * 2, 201 - i * 2, 198 - i * 2, 199 - i * 2)
@@ -179,6 +187,10 @@ def main():
         assert out_down and out_down[0]["direction"] == "short", out_down
         out_side, _ = s.scan_symbol("TESTUSDT", 95, "sideways")
         assert out_side and out_side[0]["direction"] == "short", out_side
+        assert out_side[0]["state"] == "waiting" and abs(out_side[0]["dist_pct"] - 5.26) < 0.01, out_side
+        # 현재가가 이미 구간(100~101)에 닿았으면 후보 없음
+        out_touched, _ = s.scan_symbol("TESTUSDT", 100.5, "down")
+        assert not out_touched, "이미 되돌아온 종목이 후보로 나옴"
     finally:
         s.fetch_klines = orig_fetch
     ok.append("비트 차단: 비트 상승 시 숏 차단, 하락/횡보 시 숏 후보 표시 확인")
