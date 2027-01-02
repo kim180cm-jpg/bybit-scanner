@@ -1,6 +1,6 @@
 {
-  "version": "v2027.01.01.9",
+  "version": "v2027.01.02.1",
   "scanner_url": "https://raw.githubusercontent.com/kim180cm-jpg/bybit-scanner/main/orderblock/scanner.py",
-  "sha256": "f5a7ef8b39782145ba658ca037ac6fd81bc737e1abc4ec63a981cdc0cdbc3415",
-  "notes": "형성된 오더블록/FVG 중 아직 닿지 않은 종목을 전부 보여줍니다. 메인 후보와 대기 후보(먼 거리·낮은 등급·손익비 부족·비트 반대 방향 경고)를 구분하고, 조회 실패 재시도를 넣었습니다."
+  "sha256": "27cf8f5e0cd47f4d23fffa2d7c7c45ed65916f55f2e3fbb044fa837cff5555ba",
+  "notes": "익절 목표 이름(직전 고점/저점 유동성)과 스윙 프렉탈 손절 참고 가격을 표시합니다. 표시 전용이라 후보 선정·등급·메인/대기·손절 기준은 바뀌지 않았습니다."
 }
