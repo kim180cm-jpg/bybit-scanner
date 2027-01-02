@@ -328,6 +328,39 @@ def main():
     assert "비트 반대 방향" in s.PAGE and "먼 구간" in s.PAGE
     ok.append("화면 구분: 메인 후보·대기 후보·경고 표시 존재 확인")
 
+    # 25) 익절 목표 표시: 직전 고점/저점 유동성 이름 (표시 전용)
+    def mkc(h, l):
+        return {"t": 0, "o": (h + l) / 2, "h": h, "l": l, "c": (h + l) / 2}
+    hi_candles = [mkc(h, h - 2) for h in (100, 101, 110, 101, 100, 101, 102)]
+    price_l, label_l = s.opposite_liquidity_info(
+        hi_candles, "long", 90, {"formation_end": 0, "extreme": 105})
+    assert price_l == 110 and label_l == "직전 고점 유동성", (price_l, label_l)
+    lo_candles = [mkc(l + 2, l) for l in (100, 99, 90, 99, 100, 99, 98)]
+    price_s, label_s = s.opposite_liquidity_info(
+        lo_candles, "short", 110, {"formation_end": 0, "extreme": 95})
+    assert price_s == 90 and label_s == "직전 저점 유동성", (price_s, label_s)
+    assert "익절 목표:" in s.PAGE and "target_label" in s.PAGE
+    ok.append("익절 목표 표시: 직전 고점/저점 유동성 이름 확인")
+
+    # 26) 스윙 프렉탈 손절 참고선: 3캔들 꼬리 끝, 구간 근처만 (표시 전용)
+    zone_f = {"direction": "long", "ob_low": 99, "ob_high": 100, "atr": 2}
+    f_candles = [mkc(100, 98), mkc(99, 97), mkc(100, 98)]
+    assert s.fractal_stop_reference(f_candles, zone_f) == 97
+    zone_fs = {"direction": "short", "ob_low": 100, "ob_high": 101, "atr": 2}
+    fs_candles = [mkc(102, 100), mkc(103, 101), mkc(102, 100)]
+    assert s.fractal_stop_reference(fs_candles, zone_fs) == 103
+    far_candles = [mkc(100, 95), mkc(99, 90), mkc(100, 95)]
+    assert s.fractal_stop_reference(far_candles, zone_f) is None
+    assert "스윙 프렉탈 손절 참고선" in s.PAGE and "프렉탈 참고" in s.PAGE
+    ok.append("프렉탈 참고선: 롱 저점·숏 고점·먼 자리 없음 확인")
+
+    # 27) 표시 추가가 진입/손절/익절 숫자를 바꾸지 않음
+    plan_new = s.plan_trade(z, cs, 105, "waiting")
+    assert plan_new["entry"] == z["ob_high"], plan_new
+    assert plan_new["stop"] < z["ob_low"], plan_new
+    assert "target_label" in plan_new and "fractal_ref" in plan_new, plan_new
+    ok.append("표시 전용 확인: 진입·손절 기준 그대로, 표시 필드만 추가")
+
     for line in ok:
         print("PASS", line)
     print("전체 점검 통과 (%d개)" % len(ok))
