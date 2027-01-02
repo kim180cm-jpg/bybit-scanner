@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "v2027.01.01.9"
+VERSION = "v2027.01.02.1"
 APP_NAME = "오더블록 검색기"
 BASE_DIR = Path(__file__).resolve().parent
 RECORDS_FILE = BASE_DIR / "records.json"
@@ -232,12 +232,18 @@ def pivot_levels(candles, kind):
 
 
 def opposite_liquidity(candles, direction, entry, zone=None):
-    """익절 자리: 반대쪽 유동성 = 다음 고점(롱)/다음 저점(숏).
+    price, _label = opposite_liquidity_info(candles, direction, entry, zone)
+    return price
+
+
+def opposite_liquidity_info(candles, direction, entry, zone=None):
+    """익절 자리와 그 이름: 반대쪽 유동성 = 다음 고점(롱)/다음 저점(숏).
 
     구간 형성 뒤에 생긴 가장 가까운 고점/저점을 먼저 본다. 형성 전 자리만
     보면 구간 바로 옆의 자잘한 고저점이 익절로 잡히고, 반대로 먼 자리만
     보면 손익비가 부풀려진다. 형성 전 자리는 강한 움직임이 만든 극값
     너머에 있을 때만 후보로 넣는다.
+    이름은 표시 전용이다. 익절 자리 고르는 기준은 바꾸지 않는다.
     """
     kind = "high" if direction == "long" else "low"
     pivots = pivot_levels(candles, kind)
@@ -257,12 +263,49 @@ def opposite_liquidity(candles, direction, entry, zone=None):
         ):
             cands.append(price)
     if cands:
-        return min(cands) if direction == "long" else max(cands)
+        price = min(cands) if direction == "long" else max(cands)
+        label = "직전 고점 유동성" if direction == "long" else "직전 저점 유동성"
+        return price, label
     if direction == "long":
         recent_max = max(x["h"] for x in candles[-100:])
-        return recent_max if recent_max > entry else None
+        if recent_max > entry:
+            return recent_max, "최근 고점"
+        return None, None
     recent_min = min(x["l"] for x in candles[-100:])
-    return recent_min if recent_min < entry else None
+    if recent_min < entry:
+        return recent_min, "최근 저점"
+    return None, None
+
+
+def fractal_stop_reference(candles, zone):
+    """스윙 프렉탈 손절 참고 가격 (표시 전용, 손절 기준은 바꾸지 않는다).
+
+    3캔들 프렉탈(가운데 캔들 꼬리 끝이 양쪽보다 낮거나 높은 자리) 중
+    구간 손절 쪽 가장자리에서 1×ATR 안에 있는 가장 가까운 자리를 돌려준다.
+    롱은 구간 아래 프렉탈 저점, 숏은 구간 위 프렉탈 고점이다.
+    없으면 None.
+    """
+    long = zone["direction"] == "long"
+    edge = zone["ob_low"] if long else zone["ob_high"]
+    limit = zone["atr"]
+    best = None
+    for i in range(1, len(candles) - 1):
+        prev_c, cur, next_c = candles[i - 1], candles[i], candles[i + 1]
+        if long:
+            if not (cur["l"] < prev_c["l"] and cur["l"] < next_c["l"]):
+                continue
+            price = cur["l"]
+            if price > edge or edge - price > limit:
+                continue
+        else:
+            if not (cur["h"] > prev_c["h"] and cur["h"] > next_c["h"]):
+                continue
+            price = cur["h"]
+            if price < edge or price - edge > limit:
+                continue
+        if best is None or abs(price - edge) < abs(best - edge):
+            best = price
+    return best
 
 
 def strong_sr_list(daily, h4, price):
@@ -401,11 +444,14 @@ def plan_trade(zone, candles4h, current_price, state):
     if zone["direction"] == "long":
         entry = zone["ob_high"]  # 지정가 자리 (구간 상단)
         stop = zone["ob_low"] - max(0.1 * a, entry * 0.001)
-        target = opposite_liquidity(candles4h, "long", entry, zone)
+        target, target_label = opposite_liquidity_info(candles4h, "long", entry, zone)
     else:
         entry = zone["ob_low"]  # 지정가 자리 (구간 하단)
         stop = zone["ob_high"] + max(0.1 * a, entry * 0.001)
-        target = opposite_liquidity(candles4h, "short", entry, zone)
+        target, target_label = opposite_liquidity_info(candles4h, "short", entry, zone)
+    # 표시 전용 2개: 익절 목표 이름, 스윙 프렉탈 손절 참고 가격.
+    # 후보 선정·등급·메인/대기·손절 기준은 바꾸지 않는다.
+    fractal_ref = fractal_stop_reference(candles4h, zone)
     if entry == stop:
         return None
     # 손절폭이 0.35xATR보다 좁으면 흔들림에 바로 걸리는 자리라 경고 표시
@@ -414,6 +460,7 @@ def plan_trade(zone, candles4h, current_price, state):
     if target:
         rr = abs(target - entry) / abs(entry - stop)
     return {"entry": entry, "stop": stop, "target": target, "rr": rr,
+            "target_label": target_label, "fractal_ref": fractal_ref,
             "rr_ok": bool(rr is not None and rr >= MIN_RR and not narrow_stop),
             "narrow_stop": narrow_stop}
 
@@ -549,7 +596,8 @@ def scan_symbol(symbol, price, btc_dir):
             "gap_low": zone["gap_low"], "gap_high": zone["gap_high"],
             "formed_time": zone["time"], "formed_tf": "4시간봉",
             "entry": plan["entry"], "stop": plan["stop"],
-            "target": plan["target"],
+            "target": plan["target"], "target_label": plan["target_label"],
+            "fractal_ref": plan["fractal_ref"],
             "rr": round(plan["rr"], 2) if plan["rr"] is not None else None,
             "dist_pct": round(dist_pct, 2), "daily_dir": ddir,
             "sr": strong_sr_list(daily, h4, price),
@@ -739,6 +787,7 @@ canvas{width:100%;max-width:760px;height:260px;background:#0e1620;border-radius:
 <li><b>지정가 자리:</b> 카드의 진입가는 구간 상단(롱)/하단(숏) 지정가 자리, 손절가는 구간 반대편 밖, 익절가는 반대쪽 다음 고점/저점입니다. 구간까지 남은 거리(%)를 보고 지정가를 걸어둘지 판단하세요. 10% 넘게 먼 구간도 숨기지 않고 "먼 구간" 경고를 붙여 대기 후보로 보여줍니다.</li>
 <li><b>비트 방향 경고:</b> 비트 하락인데 롱, 비트 상승인데 숏이면 숨기지 않고 "비트 반대 방향" 빨간 경고를 붙여 대기 후보로 보여줍니다. 비트 방향은 일봉 종가와 20일선으로 정합니다.</li>
 <li><b>손익비:</b> 익절은 강한 움직임이 만든 고점/저점 너머의 다음 고점/저점, 손절은 구간 반대편 밖(0.1×ATR 여유). 손익비 3:1 미만도 숨기지 않고 대기 후보로 보여줍니다.</li>
+<li><b>익절 목표·프렉탈 참고선 (표시 전용):</b> 펼친 분석에 익절 자리가 직전 고점/저점 유동성인지 표시하고, 구간 근처 3캔들 프렉탈(꼬리 끝 기준) 고점/저점이 있으면 손절 참고 가격으로 표시합니다. 둘 다 참고 표시일 뿐 후보 선정·등급·메인/대기·손절 기준을 바꾸지 않습니다.</li>
 <li><b>유동성:</b> 24시간 거래대금 300만 달러 이상 종목만 검사합니다.</li>
 <li><b>등급 (8점 만점):</b> 강한 움직임 2.5ATR 이상 2점(1.8ATR 이상 1점), 갭 0.3ATR 이상 1점, 구조 돌파 여유 0.5ATR 이상 1점, 일봉 방향 일치 2점(횡보 1점), 구간 나이 30봉 이내 1점, 손익비 4 이상 1점. <b>S등급 7점 이상, A등급 5~6점</b>은 메인 후보로 가로 나열하고, <b>B등급 3~4점, C등급 2점 이하</b>는 대기 후보 묶음으로 보여줍니다.</li>
 <li><b>리스크:</b> 하루 한 번, 리스크 10% 기준. 손절 손실 15,000원을 기준으로 수량을 계산합니다.</li>
@@ -860,7 +909,9 @@ function showDetail(i){
     <div>오더블록 구간: ${fmt(x.ob_low)} ~ ${fmt(x.ob_high)} (형성: ${x.formed_tf}, ${timeKo(x.formed_time)})</div>
     <div>갭(FVG) 구간: ${fmt(x.gap_low)} ~ ${fmt(x.gap_high)}</div>
     ${x.wait_reasons && x.wait_reasons.length?'<div class="warn">⚠ 대기 후보 이유: '+x.wait_reasons.join(' · ')+' — 지정가 걸기 전에 먼저 확인하세요</div>':''}
-    <div>진입가 ${fmt(x.entry)} · 손절가 ${fmt(x.stop)} · 익절가 ${x.target?fmt(x.target)+' (반대쪽 유동성)':'자리 없음'} · 손익비 ${x.rr!==null&&x.rr!==undefined?x.rr+' : 1':'계산 불가'}</div>
+    <div>진입가 ${fmt(x.entry)} · 손절가 ${fmt(x.stop)} · 익절가 ${x.target?fmt(x.target):'자리 없음'} · 손익비 ${x.rr!==null&&x.rr!==undefined?x.rr+' : 1':'계산 불가'}</div>
+    <div>익절 목표: ${x.target?(x.target_label||'반대쪽 유동성')+' '+fmt(x.target):'자리 없음'}</div>
+    <div>스윙 프렉탈 손절 참고선: ${x.fractal_ref?fmt(x.fractal_ref)+' (참고 가격, 손절 기준은 구간 반대편 밖 그대로)':'구간 근처에 없음'}</div>
     <div>리스크: 하루 한 번 · 리스크 10% · 손절 손실 15,000원 기준이면 수량 약 ${qty.toFixed(4)}개 (손절 거리 ${riskPct.toFixed(2)}%)</div>
     <canvas id="chart" width="760" height="260"></canvas>
     <div style="font-size:12px;color:#5b6b7a">차트: 4시간봉 최근 80봉 · 노란 띠=오더블록 구간, 청록 띠=갭, 선=진입/손절/익절</div>
@@ -901,7 +952,7 @@ function drawChart(x){
   const cv=document.getElementById('chart'); if(!cv) return;
   const ctx=cv.getContext('2d'), W=cv.width, H=cv.height;
   const data=x.chart; if(!data.length) return;
-  let lo=Math.min(...data.map(c=>c[3]),x.stop,x.ob_low,x.gap_low,x.entry), hi=Math.max(...data.map(c=>c[2]),x.ob_high,x.gap_high,x.entry); if(x.target){lo=Math.min(lo,x.target);hi=Math.max(hi,x.target);}
+  let lo=Math.min(...data.map(c=>c[3]),x.stop,x.ob_low,x.gap_low,x.entry), hi=Math.max(...data.map(c=>c[2]),x.ob_high,x.gap_high,x.entry); if(x.target){lo=Math.min(lo,x.target);hi=Math.max(hi,x.target);} if(x.fractal_ref){lo=Math.min(lo,x.fractal_ref);hi=Math.max(hi,x.fractal_ref);}
   const pad=(hi-lo)*0.05||1; lo-=pad; hi+=pad;
   const Y=p=>H-(p-lo)/(hi-lo)*H;
   ctx.clearRect(0,0,W,H);
@@ -942,7 +993,7 @@ function drawChart(x){
     if(ly>H-4){ly=H-4; while(usedLabelY.some(u=>Math.abs(u-ly)<13)) ly-=13;}
     usedLabelY.push(ly);
     ctx.fillStyle=color;ctx.font='11px sans-serif';ctx.fillText(label+' '+fmt(p),plotW+6,ly);};
-  line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); if(x.target) line(x.target,'#51cf66','익절');
+  line(x.entry,'#ffffff','진입'); line(x.stop,'#ff6b6b','손절'); if(x.target) line(x.target,'#51cf66','익절'); if(x.fractal_ref) line(x.fractal_ref,'#b197fc','프렉탈 참고');
 }
 
 async function copySymbol(i){
@@ -960,6 +1011,8 @@ async function copyAnalysis(i){
     '오더블록 구간 '+fmt(x.ob_low)+' ~ '+fmt(x.ob_high)+' (형성 '+x.formed_tf+' '+timeKo(x.formed_time)+')',
     '갭(FVG) '+fmt(x.gap_low)+' ~ '+fmt(x.gap_high),
     '지정가 진입가 '+fmt(x.entry)+' · 손절가 '+fmt(x.stop)+' · 익절가 '+(x.target?fmt(x.target):'자리 없음')+' · 손익비 '+(x.rr!==null&&x.rr!==undefined?x.rr+' : 1':'계산 불가')+(x.wait_reasons&&x.wait_reasons.length?' · ⚠ '+x.wait_reasons.join(' · '):''),
+    '익절 목표: '+(x.target?(x.target_label||'반대쪽 유동성')+' '+fmt(x.target):'자리 없음'),
+    '스윙 프렉탈 손절 참고선: '+(x.fractal_ref?fmt(x.fractal_ref)+' (참고 가격, 손절 기준은 구간 반대편 밖 그대로)':'구간 근처에 없음'),
     '비트 방향 '+dirKo(DATA.btc_dir)+' · 일봉 방향 '+dirKo(x.daily_dir),
     '리스크: 하루 한 번, 리스크 10%, 손절 손실 15,000원 기준',
     '강한 지지·저항: '+x.sr.map(s=>s.kind+' '+fmt(s.price)+' ('+s.tf+', 터치 '+s.touches+'회, '+s.dist_pct.toFixed(2)+'%)').join(' / '),
